@@ -11,6 +11,8 @@ export interface DownloadRequest {
   audioQuality?: string,
   audioFormat?: string,
   item?: number | null,
+  start?: number,
+  end?: number,
   embedMetadata: boolean,
   outputName?: string
 };

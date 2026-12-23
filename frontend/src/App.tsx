@@ -9,7 +9,7 @@ import { parseFilenameFromContentDisposition } from './utils';
 import ProgressBar from './components/ProgressBar';
 import type { DownloadRequest } from './types/download';
 
-type Item = { index: number | null; duration: number | null; video: { value: string; label: string }[] };
+type Item = { index: number | null; duration: number | null; startTime: number | null; video: { value: string; label: string }[] };
 type Info = { url: string; title: string; items: Item[] };
 
 const time = (seconds: number) => {
@@ -29,7 +29,12 @@ const loadUrl = () => {
   try { return localStorage.getItem('url') ?? ''; } catch { return ''; }
 };
 
+// "90", "1:30" or "1:02:03" to seconds; null if it is not a time
+const seconds = (text: string) =>
+  /^\d+(:[0-5]?\d){0,2}$/.test(text) ? text.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : null;
+
 function App() {
+  const [ranges, setRanges] = useState<Record<number, { from?: string; to?: string }>>({});
   const [url, setUrl] = useState(loadUrl);
   const [info, setInfo] = useState<Info | null>(null);
   const [muted, setMuted] = useState(false);
@@ -82,6 +87,7 @@ function App() {
       });
       if (!response.ok) throw new Error();
       const data = await response.json();
+      setRanges({});
       setInfo({ url: link, title: data.title, items: data.items });
     } catch {
       setError(t.lookupFailed);
@@ -146,23 +152,38 @@ function App() {
 
   const start = async (item: number | null, options: Partial<DownloadRequest>, quality = '') => {
     if (!info) return;
+
+    // Clip bounds typed for this video; a t= in the link pre-fills "from"
+    const source = info.items.find((i) => i.index === item)!;
+    const from = fromValue(source).trim();
+    const to = (ranges[item ?? 0]?.to ?? '').trim();
+    let clip: { start: number; end: number } | undefined;
+    if (from || to) {
+      const startAt = from ? seconds(from) : 0;
+      const endAt = to ? seconds(to) : source.duration != null ? Math.ceil(source.duration) : null;
+      const tooLong = source.duration != null && endAt != null && endAt > Math.ceil(source.duration);
+      if (startAt == null || endAt == null || endAt <= startAt || tooLong) return setError(t.badRange);
+      clip = { start: startAt, end: endAt };
+    }
+
     setBusy(true);
     setError('');
     setProgress(0);
-    setMessage(t.queued);
+    setMessage(clip ? t.cutting : t.queued);
     requestId.current = null;
 
     try {
       const response = await fetch(api + '/downloads', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: info.url, embedMetadata: true, item, ...options }),
+        body: JSON.stringify({ url: info.url, embedMetadata: true, item, ...clip, ...options }),
       });
       const data = await response.json();
       if (!response.ok) return fail(data.message);
 
       requestId.current = data.requestId;
-      const suffix = (item ? ` ${item}` : '') + (quality ? ` [${quality}]` : '');
+      const suffix = (item ? ` ${item}` : '') + (quality ? ` [${quality}]` : '')
+        + (clip ? ` (${time(clip.start)}-${time(clip.end)})`.replace(/:/g, '.') : '');
       // shorten the title first so the suffix is never cut off
       watch(data.requestId, (safeName(info.title).slice(0, 130) || data.requestId) + suffix);
     } catch {
@@ -176,6 +197,12 @@ function App() {
     setMessage('');
     await fetch(`${api}/downloads/${requestId.current}`, { method: 'DELETE' }).catch(() => {});
   };
+
+  const fromValue = (item: Item) =>
+    ranges[item.index ?? 0]?.from ?? (item.startTime ? time(item.startTime) : '');
+
+  const setRange = (item: Item, change: { from?: string; to?: string }) =>
+    setRanges((all) => ({ ...all, [item.index ?? 0]: { ...all[item.index ?? 0], ...change } }));
 
   const video = (item: number | null, quality: string, label = '') =>
     start(item, { requestType: muted ? 'video_only' : 'video', videoQuality: quality, videoFormat: 'mp4' }, label);
@@ -206,6 +233,13 @@ function App() {
                   {item.index ? t.clip + item.index : t.video}
                   {item.duration != null && ` · ${time(item.duration)}`}
                 </Text>
+                <Text size="xs">{t.clipHint}</Text>
+                <Group gap="xs" grow>
+                  <TextInput label={t.from} placeholder="0:00" value={fromValue(item)} disabled={busy}
+                    onChange={(e) => setRange(item, { from: e.currentTarget.value })} />
+                  <TextInput label={t.to} placeholder={item.duration != null ? time(item.duration) : ''} value={ranges[item.index ?? 0]?.to ?? ''} disabled={busy}
+                    onChange={(e) => setRange(item, { to: e.currentTarget.value })} />
+                </Group>
                 <Group gap="xs">
                   {item.video.length > 0
                     ? item.video.map((v) => (

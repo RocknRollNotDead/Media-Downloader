@@ -37,7 +37,7 @@ public class FormatsController {
 
     public record FormatsRequest(String url) {}
     public record VideoOption(String value, String label) {}
-    public record Item(Integer index, Double duration, List<VideoOption> video) {}
+    public record Item(Integer index, Double duration, Double startTime, List<VideoOption> video) {}
     public record FormatsResponse(String title, List<Item> items) {}
 
     @PostMapping
@@ -117,7 +117,8 @@ public class FormatsController {
             video.add(new VideoOption(e.getKey() + "p", Math.min(width, height) + "p"));
         }
         Double duration = info.hasNonNull("duration") ? info.get("duration").asDouble() : null; // seconds
-        return new Item(index, duration, video);
+        Double startTime = info.hasNonNull("start_time") ? info.get("start_time").asDouble() : null; // from ?t= in the link
+        return new Item(index, duration, startTime, video);
     }
 
     private ResponseEntity<Map<String, String>> error(String message) {

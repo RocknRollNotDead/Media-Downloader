@@ -300,6 +300,12 @@ public class YtdlpDownloadService implements DownloadService {
         }
         commands.addAll(Arrays.asList("-f", format));
         commands.add("--no-playlist");
+        Integer from = request.getStart();
+        Integer to = request.getEnd();
+        if(from != null && to != null && from >= 0 && to > from) {
+            // re-encode around the cuts so the clip starts exactly where asked
+            commands.addAll(Arrays.asList("--download-sections", "*" + from + "-" + to, "--force-keyframes-at-cuts"));
+        }
         if(request.getItem() != null) {
             commands.addAll(Arrays.asList("--playlist-items", String.valueOf(request.getItem())));
         }

@@ -1,0 +1,188 @@
+diff --git a/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java b/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
+index bdacae4..3f313a3 100644
+--- a/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
++++ b/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
+@@ -37,7 +37,7 @@ public class FormatsController {
+ 
+     public record FormatsRequest(String url) {}
+     public record VideoOption(String value, String label) {}
+-    public record Item(Integer index, Double duration, List<VideoOption> video) {}
++    public record Item(Integer index, Double duration, Double startTime, List<VideoOption> video) {}
+     public record FormatsResponse(String title, List<Item> items) {}
+ 
+     @PostMapping
+@@ -117,7 +117,8 @@ public class FormatsController {
+             video.add(new VideoOption(e.getKey() + "p", Math.min(width, height) + "p"));
+         }
+         Double duration = info.hasNonNull("duration") ? info.get("duration").asDouble() : null; // seconds
+-        return new Item(index, duration, video);
++        Double startTime = info.hasNonNull("start_time") ? info.get("start_time").asDouble() : null; // from ?t= in the link
++        return new Item(index, duration, startTime, video);
+     }
+ 
+     private ResponseEntity<Map<String, String>> error(String message) {
+diff --git a/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java b/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java
+index 4cf938b..75e0107 100644
+--- a/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java
++++ b/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java
+@@ -13,6 +13,8 @@ public class DownloadRequest {
+     private String audioQuality;
+     private String audioFormat;
+     private boolean embedMetadata;
++    private Integer start; // clip bounds in seconds, both or neither (not stored in DB)
++    private Integer end;
+     private Integer item; // 1-based video number when a link has several (not stored in DB)
+ 
+ }
+diff --git a/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java b/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java
+index 9430cea..2b89de1 100644
+--- a/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java
++++ b/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java
+@@ -300,6 +300,12 @@ public class YtdlpDownloadService implements DownloadService {
+         }
+         commands.addAll(Arrays.asList("-f", format));
+         commands.add("--no-playlist");
++        Integer from = request.getStart();
++        Integer to = request.getEnd();
++        if(from != null && to != null && from >= 0 && to > from) {
++            // re-encode around the cuts so the clip starts exactly where asked
++            commands.addAll(Arrays.asList("--download-sections", "*" + from + "-" + to, "--force-keyframes-at-cuts"));
++        }
+         if(request.getItem() != null) {
+             commands.addAll(Arrays.asList("--playlist-items", String.valueOf(request.getItem())));
+         }
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index f40c8e5..2a9cb7b 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -9,7 +9,7 @@ import { parseFilenameFromContentDisposition } from './utils';
+ import ProgressBar from './components/ProgressBar';
+ import type { DownloadRequest } from './types/download';
+ 
+-type Item = { index: number | null; duration: number | null; video: { value: string; label: string }[] };
++type Item = { index: number | null; duration: number | null; startTime: number | null; video: { value: string; label: string }[] };
+ type Info = { url: string; title: string; items: Item[] };
+ 
+ const time = (seconds: number) => {
+@@ -29,7 +29,12 @@ const loadUrl = () => {
+   try { return localStorage.getItem('url') ?? ''; } catch { return ''; }
+ };
+ 
++// "90", "1:30" or "1:02:03" to seconds; null if it is not a time
++const seconds = (text: string) =>
++  /^\d+(:[0-5]?\d){0,2}$/.test(text) ? text.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : null;
++
+ function App() {
++  const [ranges, setRanges] = useState<Record<number, { from?: string; to?: string }>>({});
+   const [url, setUrl] = useState(loadUrl);
+   const [info, setInfo] = useState<Info | null>(null);
+   const [muted, setMuted] = useState(false);
+@@ -82,6 +87,7 @@ function App() {
+       });
+       if (!response.ok) throw new Error();
+       const data = await response.json();
++      setRanges({});
+       setInfo({ url: link, title: data.title, items: data.items });
+     } catch {
+       setError(t.lookupFailed);
+@@ -146,23 +152,38 @@ function App() {
+ 
+   const start = async (item: number | null, options: Partial<DownloadRequest>, quality = '') => {
+     if (!info) return;
++
++    // Clip bounds typed for this video; a t= in the link pre-fills "from"
++    const source = info.items.find((i) => i.index === item)!;
++    const from = fromValue(source).trim();
++    const to = (ranges[item ?? 0]?.to ?? '').trim();
++    let clip: { start: number; end: number } | undefined;
++    if (from || to) {
++      const startAt = from ? seconds(from) : 0;
++      const endAt = to ? seconds(to) : source.duration != null ? Math.ceil(source.duration) : null;
++      const tooLong = source.duration != null && endAt != null && endAt > Math.ceil(source.duration);
++      if (startAt == null || endAt == null || endAt <= startAt || tooLong) return setError(t.badRange);
++      clip = { start: startAt, end: endAt };
++    }
++
+     setBusy(true);
+     setError('');
+     setProgress(0);
+-    setMessage(t.queued);
++    setMessage(clip ? t.cutting : t.queued);
+     requestId.current = null;
+ 
+     try {
+       const response = await fetch(api + '/downloads', {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify({ url: info.url, embedMetadata: true, item, ...options }),
++        body: JSON.stringify({ url: info.url, embedMetadata: true, item, ...clip, ...options }),
+       });
+       const data = await response.json();
+       if (!response.ok) return fail(data.message);
+ 
+       requestId.current = data.requestId;
+-      const suffix = (item ? ` ${item}` : '') + (quality ? ` [${quality}]` : '');
++      const suffix = (item ? ` ${item}` : '') + (quality ? ` [${quality}]` : '')
++        + (clip ? ` (${time(clip.start)}-${time(clip.end)})`.replace(/:/g, '.') : '');
+       // shorten the title first so the suffix is never cut off
+       watch(data.requestId, (safeName(info.title).slice(0, 130) || data.requestId) + suffix);
+     } catch {
+@@ -177,6 +198,12 @@ function App() {
+     await fetch(`${api}/downloads/${requestId.current}`, { method: 'DELETE' }).catch(() => {});
+   };
+ 
++  const fromValue = (item: Item) =>
++    ranges[item.index ?? 0]?.from ?? (item.startTime ? time(item.startTime) : '');
++
++  const setRange = (item: Item, change: { from?: string; to?: string }) =>
++    setRanges((all) => ({ ...all, [item.index ?? 0]: { ...all[item.index ?? 0], ...change } }));
++
+   const video = (item: number | null, quality: string, label = '') =>
+     start(item, { requestType: muted ? 'video_only' : 'video', videoQuality: quality, videoFormat: 'mp4' }, label);
+ 
+@@ -206,6 +233,13 @@ function App() {
+                   {item.index ? t.clip + item.index : t.video}
+                   {item.duration != null && ` · ${time(item.duration)}`}
+                 </Text>
++                <Text size="xs">{t.clipHint}</Text>
++                <Group gap="xs" grow>
++                  <TextInput label={t.from} placeholder="0:00" value={fromValue(item)} disabled={busy}
++                    onChange={(e) => setRange(item, { from: e.currentTarget.value })} />
++                  <TextInput label={t.to} placeholder={item.duration != null ? time(item.duration) : ''} value={ranges[item.index ?? 0]?.to ?? ''} disabled={busy}
++                    onChange={(e) => setRange(item, { to: e.currentTarget.value })} />
++                </Group>
+                 <Group gap="xs">
+                   {item.video.length > 0
+                     ? item.video.map((v) => (
+diff --git a/frontend/src/i18n.ts b/frontend/src/i18n.ts
+index e604edd..74e5d02 100644
+--- a/frontend/src/i18n.ts
++++ b/frontend/src/i18n.ts
+@@ -1,5 +1,6 @@
+ const ru = {
+   title: 'Загрузчик медиа', link: 'Ссылка на видео', find: 'Найти', paste: 'Вставить', pasteFailed: 'Браузер не дал прочитать буфер обмена, вставьте вручную', searching: 'Ищу варианты…',
++  from: 'С', to: 'До', clipHint: 'Фрагмент (пусто — целиком)', badRange: 'Проверьте время фрагмента', cutting: 'Вырезаю фрагмент…',
+   video: 'Видео', clip: 'Видео №', audio: 'Только звук', best: 'Лучшее качество', muted: 'Видео без звука',
+   queued: 'В очереди…', downloading: 'Скачивание на сервере', saving: 'Сохранение файла',
+   done: 'Готово, файл сохранён', cancel: 'Отмена', badLink: 'Введите корректную ссылку',
+@@ -10,6 +11,7 @@ const ru = {
+ 
+ const en: typeof ru = {
+   title: 'Media Downloader', link: 'Video link', find: 'Find', paste: 'Paste', pasteFailed: 'The browser blocked the clipboard, paste manually', searching: 'Looking up options…',
++  from: 'From', to: 'To', clipHint: 'Clip (empty = whole video)', badRange: 'Check the clip times', cutting: 'Cutting the clip…',
+   video: 'Video', clip: 'Video #', audio: 'Audio only', best: 'Best quality', muted: 'Video without sound',
+   queued: 'Queued…', downloading: 'Downloading on server', saving: 'Saving file',
+   done: 'Done, file saved', cancel: 'Cancel', badLink: 'Enter a valid link',
+diff --git a/frontend/src/types/download.ts b/frontend/src/types/download.ts
+index 9cfeca6..71e4c1c 100644
+--- a/frontend/src/types/download.ts
++++ b/frontend/src/types/download.ts
+@@ -11,6 +11,8 @@ export interface DownloadRequest {
+   audioQuality?: string,
+   audioFormat?: string,
+   item?: number | null,
++  start?: number,
++  end?: number,
+   embedMetadata: boolean,
+   outputName?: string
+ };
