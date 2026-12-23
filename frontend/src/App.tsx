@@ -9,7 +9,7 @@ import { parseFilenameFromContentDisposition } from './utils';
 import ProgressBar from './components/ProgressBar';
 import type { DownloadRequest } from './types/download';
 
-type Item = { index: number | null; duration: number | null; startTime: number | null; video: { value: string; label: string }[] };
+type Item = { index: number | null; duration: number | null; startTime: number | null; thumbnail: string | null; video: { value: string; label: string }[] };
 type Info = { url: string; title: string; items: Item[] };
 
 const time = (seconds: number) => {
@@ -242,6 +242,12 @@ function App() {
                   {item.index ? t.clip + item.index : t.video}
                   {item.duration != null && ` · ${time(item.duration)}`}
                 </Text>
+                {item.thumbnail && (
+                  // some sites forbid showing their images elsewhere: hide a broken one
+                  <img src={item.thumbnail} alt="" referrerPolicy="no-referrer"
+                    style={{ width: '100%', maxHeight: 260, objectFit: 'contain' }}
+                    onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                )}
                 <Text size="xs">{t.clipHint}</Text>
                 <Group gap="xs" grow>
                   <TextInput label={t.from} placeholder="0:00" value={fromValue(item)} disabled={busy}

@@ -37,7 +37,7 @@ public class FormatsController {
 
     public record FormatsRequest(String url) {}
     public record VideoOption(String value, String label) {}
-    public record Item(Integer index, Double duration, Double startTime, List<VideoOption> video) {}
+    public record Item(Integer index, Double duration, Double startTime, String thumbnail, List<VideoOption> video) {}
     public record FormatsResponse(String title, List<Item> items) {}
 
     @PostMapping
@@ -78,7 +78,7 @@ public class FormatsController {
         }
     }
 
-    private FormatsResponse parse(JsonNode info) {
+    FormatsResponse parse(JsonNode info) {
         List<Item> items = new ArrayList<>();
         if(info.has("entries")) { // several videos behind one link
             int position = 0;
@@ -118,7 +118,8 @@ public class FormatsController {
         }
         Double duration = info.hasNonNull("duration") ? info.get("duration").asDouble() : null; // seconds
         Double startTime = info.hasNonNull("start_time") ? info.get("start_time").asDouble() : null; // from ?t= in the link
-        return new Item(index, duration, startTime, video);
+        String thumbnail = info.hasNonNull("thumbnail") ? info.get("thumbnail").asText() : null;
+        return new Item(index, duration, startTime, thumbnail, video);
     }
 
     private ResponseEntity<Map<String, String>> error(String message) {
