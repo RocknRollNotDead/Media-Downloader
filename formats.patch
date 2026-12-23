@@ -1,0 +1,213 @@
+diff --git a/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java b/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
+new file mode 100644
+index 0000000..141767f
+--- /dev/null
++++ b/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
+@@ -0,0 +1,110 @@
++package com.scrappyz.ytdlp.download.api.controller;
++
++import java.io.File;
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.TreeMap;
++import java.util.concurrent.TimeUnit;
++
++import org.springframework.http.ResponseEntity;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.scrappyz.ytdlp.config.properties.PathProperties;
++import com.scrappyz.ytdlp.config.properties.YtdlpProperties;
++
++import lombok.RequiredArgsConstructor;
++import lombok.extern.slf4j.Slf4j;
++
++@RestController
++@RequiredArgsConstructor
++@RequestMapping("/formats")
++@Slf4j
++public class FormatsController {
++
++    // Values the download endpoint (and the DB constraint) accepts
++    private static final int[] BUCKETS = {144, 240, 360, 480, 720, 1080, 1440, 2160};
++
++    private final PathProperties paths;
++    private final YtdlpProperties ytdlp;
++    private final ObjectMapper mapper;
++
++    public record FormatsRequest(String url) {}
++    public record VideoOption(String value, String label) {}
++    public record FormatsResponse(String title, List<VideoOption> video) {}
++
++    @PostMapping
++    public ResponseEntity<?> formats(@RequestBody FormatsRequest request) throws IOException, InterruptedException {
++        String url = request.url() == null ? "" : request.url().trim();
++        if(!url.startsWith("http://") && !url.startsWith("https://")) {
++            return error("Invalid URL");
++        }
++
++        List<String> commands = new ArrayList<>(List.of(
++            paths.getYtdlpBinPath().toString(), "-J", "--no-playlist", "--no-warnings"));
++        if(ytdlp.isUseCookies()) {
++            if(ytdlp.getCookiesPath() == null || ytdlp.getCookiesPath().isEmpty()) {
++                commands.addAll(List.of("--cookies-from-browser", ytdlp.getBrowserCookies()));
++            } else {
++                commands.addAll(List.of("--cookies", ytdlp.getCookiesPath()));
++            }
++        }
++        commands.add("--"); // the URL can never be read as an option
++        commands.add(url);
++
++        File out = File.createTempFile("formats", ".json");
++        File err = File.createTempFile("formats", ".log");
++        try {
++            Process process = new ProcessBuilder(commands).redirectOutput(out).redirectError(err).start();
++            if(!process.waitFor(60, TimeUnit.SECONDS)) {
++                process.destroyForcibly();
++                return error("Timed out while reading formats");
++            }
++            if(process.exitValue() != 0) {
++                log.warn("yt-dlp failed: {}", java.nio.file.Files.readString(err.toPath()));
++                return error("Could not read formats for this link");
++            }
++            return ResponseEntity.ok(parse(mapper.readTree(out)));
++        } finally {
++            out.delete();
++            err.delete();
++        }
++    }
++
++    private FormatsResponse parse(JsonNode info) {
++        // bucket -> tallest mp4 format that falls into it
++        TreeMap<Integer, JsonNode> found = new TreeMap<>();
++        for(JsonNode f : info.path("formats")) {
++            int height = f.path("height").asInt(0);
++            if(height <= 0 || "none".equals(f.path("vcodec").asText()) || !"mp4".equals(f.path("ext").asText())) {
++                continue;
++            }
++            for(int bucket : BUCKETS) {
++                if(height <= bucket) {
++                    JsonNode current = found.get(bucket);
++                    if(current == null || height > current.path("height").asInt()) found.put(bucket, f);
++                    break;
++                }
++            }
++        }
++
++        List<VideoOption> video = new ArrayList<>();
++        for(Map.Entry<Integer, JsonNode> e : found.descendingMap().entrySet()) {
++            int height = e.getValue().path("height").asInt();
++            int width = e.getValue().path("width").asInt(height);
++            // the short side is what people call "1080p", also for vertical video
++            video.add(new VideoOption(e.getKey() + "p", Math.min(width, height) + "p"));
++        }
++        return new FormatsResponse(info.path("title").asText(""), video);
++    }
++
++    private ResponseEntity<Map<String, String>> error(String message) {
++        return ResponseEntity.unprocessableEntity().body(Map.of("message", message));
++    }
++}
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index b3cfd64..6a55d2d 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -33,10 +33,11 @@ function App() {
+   const { status, code, progress, message } = useDownloadProgress({requestId: requestId || "", url: requestId ? (api + `/downloads/${encodeURIComponent(requestId)}/status`) : null, downloadStatus: downloadStatus});
+ 
+   const mediaTypes: string[] = ["Video", "Video Only", "Audio Only"];
+-  const videoQualities: string[] = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p", "Worst"];
++  const defaultQualities = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p", "Worst"]
++    .map(q => ({ value: q, label: q }));
+   const videoFormats: string[] = ["mp4"];
+   const audioQualities: string[] = ["Best", "320kbps", "256kbps", "192kbps", "128kbps", "Worst"];
+-  const audioFormats: string[] = ["Default"];
++  const audioFormats: string[] = ["mp3", "m4a", "Default"];
+ 
+   const mediaTypeMap = new Map<string, string>([
+     ["Video", "video"],
+@@ -52,7 +53,7 @@ function App() {
+       videoQuality: "Best",
+       videoFormat: "Default",
+       audioQuality: "Best",
+-      audioFormat: "Default",
++      audioFormat: "mp3",
+       embedMetadata: "Yes",
+       outputName: "",
+       requestId: requestId || ""
+@@ -74,6 +75,48 @@ function App() {
+   });
+ 
+   type FormValues = typeof form.values;
++
++  const [link, setLink] = useState("");
++  const [videoOptions, setVideoOptions] = useState<{ value: string; label: string }[] | null>(null);
++  const [lookupText, setLookupText] = useState("");
++
++  form.watch('url', ({ value }) => setLink(value.trim()));
++
++  // Ask the backend which qualities this link has
++  useEffect(() => {
++    setVideoOptions(null);
++    setLookupText("");
++    form.setFieldValue("videoQuality", "Best");
++    if(!/^https?:\/\/\S+$/.test(link)) return;
++
++    const controller = new AbortController();
++    const timer = setTimeout(async () => {
++      setLookupText("Looking up available qualities...");
++      try {
++        const response = await fetch(api + "/formats", {
++          method: "POST",
++          headers: { "Content-Type": "application/json" },
++          body: JSON.stringify({ url: link }),
++          signal: controller.signal,
++        });
++        const data = await response.json();
++        if(!response.ok) throw new Error(data.message);
++
++        setLookupText(data.title);
++        if(data.video.length > 0) {
++          setVideoOptions(data.video);
++          form.setFieldValue("videoQuality", data.video[0].value);
++        }
++      } catch(error: any) {
++        if(!controller.signal.aborted) setLookupText(error.message);
++      }
++    }, 600);
++
++    return () => {
++      clearTimeout(timer);
++      controller.abort();
++    };
++  }, [link]);
+   const type = form.getValues().type;
+   const isVideo: boolean = (type === "Video" || type === "Video Only");
+ 
+@@ -184,6 +227,7 @@ function App() {
+       request.videoFormat = values.videoFormat;
+     } else if(request.requestType === "audio_only") {
+       request.audioQuality = values.audioQuality;
++      request.audioFormat = values.audioFormat;
+     }
+ 
+     return request;
+@@ -405,10 +449,11 @@ function App() {
+                 rightSectionWidth={75}
+               />
+             </Group>
++            {lookupText && <Text size="sm">{lookupText}</Text>}
+             {
+               isVideo ? (
+                 <Grid justify='space-between'>
+-                  <Grid.Col span={6}><NativeSelect w='100%' {...form.getInputProps('videoQuality')} label='Video Quality' withAsterisk key={form.key("videoQuality")} data={videoQualities} /></Grid.Col>
++                  <Grid.Col span={6}><NativeSelect w='100%' {...form.getInputProps('videoQuality')} label='Video Quality' withAsterisk key={form.key("videoQuality")} data={videoOptions ?? defaultQualities} /></Grid.Col>
+                   <Grid.Col span={6}><NativeSelect w='100%' {...form.getInputProps('videoFormat')} label='Video Format' withAsterisk key={form.key("videoFormat")} data={videoFormats} /></Grid.Col>
+                 </Grid>
+               ) : (

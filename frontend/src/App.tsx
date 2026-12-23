@@ -33,10 +33,11 @@ function App() {
   const { status, code, progress, message } = useDownloadProgress({requestId: requestId || "", url: requestId ? (api + `/downloads/${encodeURIComponent(requestId)}/status`) : null, downloadStatus: downloadStatus});
 
   const mediaTypes: string[] = ["Video", "Video Only", "Audio Only"];
-  const videoQualities: string[] = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p", "Worst"];
+  const defaultQualities = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p", "Worst"]
+    .map(q => ({ value: q, label: q }));
   const videoFormats: string[] = ["mp4"];
   const audioQualities: string[] = ["Best", "320kbps", "256kbps", "192kbps", "128kbps", "Worst"];
-  const audioFormats: string[] = ["Default"];
+  const audioFormats: string[] = ["mp3", "m4a", "Default"];
 
   const mediaTypeMap = new Map<string, string>([
     ["Video", "video"],
@@ -52,7 +53,7 @@ function App() {
       videoQuality: "Best",
       videoFormat: "Default",
       audioQuality: "Best",
-      audioFormat: "Default",
+      audioFormat: "mp3",
       embedMetadata: "Yes",
       outputName: "",
       requestId: requestId || ""
@@ -74,6 +75,48 @@ function App() {
   });
 
   type FormValues = typeof form.values;
+
+  const [link, setLink] = useState("");
+  const [videoOptions, setVideoOptions] = useState<{ value: string; label: string }[] | null>(null);
+  const [lookupText, setLookupText] = useState("");
+
+  form.watch('url', ({ value }) => setLink(value.trim()));
+
+  // Ask the backend which qualities this link has
+  useEffect(() => {
+    setVideoOptions(null);
+    setLookupText("");
+    form.setFieldValue("videoQuality", "Best");
+    if(!/^https?:\/\/\S+$/.test(link)) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setLookupText("Looking up available qualities...");
+      try {
+        const response = await fetch(api + "/formats", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: link }),
+          signal: controller.signal,
+        });
+        const data = await response.json();
+        if(!response.ok) throw new Error(data.message);
+
+        setLookupText(data.title);
+        if(data.video.length > 0) {
+          setVideoOptions(data.video);
+          form.setFieldValue("videoQuality", data.video[0].value);
+        }
+      } catch(error: any) {
+        if(!controller.signal.aborted) setLookupText(error.message);
+      }
+    }, 600);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [link]);
   const type = form.getValues().type;
   const isVideo: boolean = (type === "Video" || type === "Video Only");
 
@@ -184,6 +227,7 @@ function App() {
       request.videoFormat = values.videoFormat;
     } else if(request.requestType === "audio_only") {
       request.audioQuality = values.audioQuality;
+      request.audioFormat = values.audioFormat;
     }
 
     return request;
@@ -405,10 +449,11 @@ function App() {
                 rightSectionWidth={75}
               />
             </Group>
+            {lookupText && <Text size="sm">{lookupText}</Text>}
             {
               isVideo ? (
                 <Grid justify='space-between'>
-                  <Grid.Col span={6}><NativeSelect w='100%' {...form.getInputProps('videoQuality')} label='Video Quality' withAsterisk key={form.key("videoQuality")} data={videoQualities} /></Grid.Col>
+                  <Grid.Col span={6}><NativeSelect w='100%' {...form.getInputProps('videoQuality')} label='Video Quality' withAsterisk key={form.key("videoQuality")} data={videoOptions ?? defaultQualities} /></Grid.Col>
                   <Grid.Col span={6}><NativeSelect w='100%' {...form.getInputProps('videoFormat')} label='Video Format' withAsterisk key={form.key("videoFormat")} data={videoFormats} /></Grid.Col>
                 </Grid>
               ) : (
