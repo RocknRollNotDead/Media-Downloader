@@ -79,7 +79,7 @@ public class YtdlpDownloadService implements DownloadService {
 
     // Constants
     private static final SortedSet<Integer> videoQuality = new TreeSet<>(
-        Arrays.asList(144, 240, 360, 480, 720, 1080, 2140) // height in pixels (p)
+        Arrays.asList(144, 240, 360, 480, 720, 1080, 1440, 2160) // height in pixels (p)
     );
 
     private static final SortedSet<Integer> audioQuality = new TreeSet<>(
@@ -299,6 +299,12 @@ public class YtdlpDownloadService implements DownloadService {
             commands.addAll(Arrays.asList("--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"));
         }
         commands.addAll(Arrays.asList("-f", format));
+        if(t == RequestType.AUDIO_ONLY) { // Extract and convert audio with ffmpeg
+            commands.addAll(Arrays.asList("-x", "--audio-format", audFormat.equals("default") ? "best" : audFormat));
+            if(!audQuality.equals("best") && !audQuality.equals("worst")) {
+                commands.addAll(Arrays.asList("--audio-quality", audQuality + "K"));
+            }
+        }
         commands.addAll(Arrays.asList(url, "-P", outputPath.toString()));
         commands.addAll(Arrays.asList("-o", id + ".%(ext)s", "--no-warnings", "--newline"));
 
@@ -590,7 +596,7 @@ public class YtdlpDownloadService implements DownloadService {
         } else if(isVideoOnly) {
             finalFormat = videoCommand;
         } else {
-            finalFormat = audioCommand;
+            finalFormat = worstAudioQuality ? "worstaudio/worst" : "bestaudio/best";
         }
 
         return finalFormat;

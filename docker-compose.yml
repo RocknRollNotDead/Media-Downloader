@@ -1,0 +1,54 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: downloader
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+    volumes:
+      - pgdata:/var/lib/postgresql
+      # схема создаётся только при первом запуске с пустым томом
+      - ./scripts/downloader_schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d downloader"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      DOWNLOADER_DB_URL: jdbc:postgresql://db:5432/downloader
+      DOWNLOADER_DB_USERNAME: postgres
+      DOWNLOADER_DB_PASSWORD: password
+      # в контейнере нет Firefox, без этого падает каждое скачивание
+      YTDLP_USECOOKIES: "false"
+      RESOURCE_MAXSTORAGE: 5GB
+      RESOURCE_EXPIRYTIME: 2h
+      DOWNLOAD_TIMEOUT: 30m
+      HTTP_PROXY: http://host.docker.internal:10809
+      HTTPS_PROXY: http://host.docker.internal:10809
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - downloads:/app/storage
+
+  frontend:
+    image: node:22
+    working_dir: /app
+    environment:
+      CI: "true"
+      VITE_API_URL: http://localhost:8080
+    command: sh -c "npm i -g pnpm@10 && pnpm install --frozen-lockfile && pnpm dev --port 5001"
+    ports:
+      - "127.0.0.1:5001:5001"
+    volumes:
+      - ./frontend:/app
+
+volumes:
+  pgdata:
+  downloads:

@@ -95,7 +95,9 @@ public class YtdlpDownloadProcessHandler implements DownloadProcessHandler<Ytdlp
                 }
             });
 
-            process.waitFor(); // Removed unused variable 'exitCode'
+            if (process.waitFor() != 0) {
+                processResult.setError(DownloadErrorCode.FAILED_UNEXPECTEDLY);
+            }
         } catch(IOException | InterruptedException e) {
             log.info("[YtdlpDownloadProcessHandler.runProcess] Download got interrupted");
             downloadProcess.setRunning(false);
