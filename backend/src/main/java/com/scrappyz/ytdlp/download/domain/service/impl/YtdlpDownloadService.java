@@ -305,6 +305,9 @@ public class YtdlpDownloadService implements DownloadService {
         if(from != null && to != null && from >= 0 && to > from) {
             // re-encode around the cuts so the clip starts exactly where asked
             commands.addAll(Arrays.asList("--download-sections", "*" + from + "-" + to, "--force-keyframes-at-cuts"));
+            // ffmpeg reads the clip itself: prefer plain HTTPS over HLS and retry dropped connections
+            commands.addAll(Arrays.asList("-S", "res,proto:https", "--downloader-args",
+                "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_on_network_error 1 -reconnect_delay_max 10"));
         }
         if(request.getItem() != null) {
             commands.addAll(Arrays.asList("--playlist-items", String.valueOf(request.getItem())));
