@@ -26,6 +26,6 @@ public interface ResourceRepository extends JpaRepository<Resource, String> {
     List<Resource> findAllNonDeletedExpiredResources();
 
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Resource r SET r.deletedAt = CURRENT_TIMESTAMP WHERE r.id IN :ids")
+    @Query("UPDATE Resource r SET r.deletedAt = instant WHERE r.id IN :ids")
     void updateDeletedAtForResources(@Param("ids") List<String> ids);
 }
