@@ -1,0 +1,116 @@
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 03ff8ea..f40c8e5 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -24,8 +24,13 @@ const time = (seconds: number) => {
+ const safeName = (title: string) =>
+   title.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150).replace(/[. ]+$/, '');
+ 
++// Storage can be blocked by browser settings, so every access is guarded
++const loadUrl = () => {
++  try { return localStorage.getItem('url') ?? ''; } catch { return ''; }
++};
++
+ function App() {
+-  const [url, setUrl] = useState('');
++  const [url, setUrl] = useState(loadUrl);
+   const [info, setInfo] = useState<Info | null>(null);
+   const [muted, setMuted] = useState(false);
+   const [searching, setSearching] = useState(false);
+@@ -42,6 +47,25 @@ function App() {
+     return () => events.current?.close();
+   }, []);
+ 
++  useEffect(() => {
++    try { localStorage.setItem('url', url); } catch { /* not saved */ }
++  }, [url]);
++
++  const changeUrl = (value: string) => {
++    setUrl(value);
++    setInfo(null);
++    setMessage('');
++    setError('');
++  };
++
++  const paste = async () => {
++    try {
++      changeUrl((await navigator.clipboard.readText()).trim());
++    } catch {
++      setError(t.pasteFailed);
++    }
++  };
++
+   const find = async () => {
+     const link = url.trim();
+     setError('');
+@@ -120,7 +144,7 @@ function App() {
+     });
+   };
+ 
+-  const start = async (item: number | null, options: Partial<DownloadRequest>) => {
++  const start = async (item: number | null, options: Partial<DownloadRequest>, quality = '') => {
+     if (!info) return;
+     setBusy(true);
+     setError('');
+@@ -138,7 +162,9 @@ function App() {
+       if (!response.ok) return fail(data.message);
+ 
+       requestId.current = data.requestId;
+-      watch(data.requestId, item ? `${safeName(info.title).slice(0, 140)} ${item}` : info.title);
++      const suffix = (item ? ` ${item}` : '') + (quality ? ` [${quality}]` : '');
++      // shorten the title first so the suffix is never cut off
++      watch(data.requestId, (safeName(info.title).slice(0, 130) || data.requestId) + suffix);
+     } catch {
+       fail();
+     }
+@@ -151,8 +177,8 @@ function App() {
+     await fetch(`${api}/downloads/${requestId.current}`, { method: 'DELETE' }).catch(() => {});
+   };
+ 
+-  const video = (item: number | null, quality: string) =>
+-    start(item, { requestType: muted ? 'video_only' : 'video', videoQuality: quality, videoFormat: 'mp4' });
++  const video = (item: number | null, quality: string, label = '') =>
++    start(item, { requestType: muted ? 'video_only' : 'video', videoQuality: quality, videoFormat: 'mp4' }, label);
+ 
+   return (
+     <MantineProvider defaultColorScheme="light">
+@@ -161,7 +187,9 @@ function App() {
+         <form onSubmit={(e) => { e.preventDefault(); find(); }}>
+           <Stack>
+             <TextInput label={t.link} placeholder="https://" value={url} disabled={busy}
+-              onChange={(e) => { setUrl(e.currentTarget.value); setInfo(null); setMessage(''); setError(''); }} />
++              onChange={(e) => changeUrl(e.currentTarget.value)}
++              rightSectionWidth={100}
++              rightSection={<Button type="button" size="compact-sm" variant="default" disabled={busy || searching} onClick={paste}>{t.paste}</Button>} />
+             <Button type="submit" bg={color.light[0]} loading={searching} disabled={busy}>{t.find}</Button>
+           </Stack>
+         </form>
+@@ -181,7 +209,7 @@ function App() {
+                 <Group gap="xs">
+                   {item.video.length > 0
+                     ? item.video.map((v) => (
+-                        <Button key={v.value} variant="default" disabled={busy} onClick={() => video(item.index, v.value)}>{v.label}</Button>
++                        <Button key={v.value} variant="default" disabled={busy} onClick={() => video(item.index, v.value, v.label)}>{v.label}</Button>
+                       ))
+                     : <Button variant="default" disabled={busy} onClick={() => video(item.index, 'best')}>{t.best}</Button>}
+                 </Group>
+diff --git a/frontend/src/i18n.ts b/frontend/src/i18n.ts
+index b9a66ed..e604edd 100644
+--- a/frontend/src/i18n.ts
++++ b/frontend/src/i18n.ts
+@@ -1,5 +1,5 @@
+ const ru = {
+-  title: 'Загрузчик медиа', link: 'Ссылка на видео', find: 'Найти', searching: 'Ищу варианты…',
++  title: 'Загрузчик медиа', link: 'Ссылка на видео', find: 'Найти', paste: 'Вставить', pasteFailed: 'Браузер не дал прочитать буфер обмена, вставьте вручную', searching: 'Ищу варианты…',
+   video: 'Видео', clip: 'Видео №', audio: 'Только звук', best: 'Лучшее качество', muted: 'Видео без звука',
+   queued: 'В очереди…', downloading: 'Скачивание на сервере', saving: 'Сохранение файла',
+   done: 'Готово, файл сохранён', cancel: 'Отмена', badLink: 'Введите корректную ссылку',
+@@ -9,7 +9,7 @@ const ru = {
+ };
+ 
+ const en: typeof ru = {
+-  title: 'Media Downloader', link: 'Video link', find: 'Find', searching: 'Looking up options…',
++  title: 'Media Downloader', link: 'Video link', find: 'Find', paste: 'Paste', pasteFailed: 'The browser blocked the clipboard, paste manually', searching: 'Looking up options…',
+   video: 'Video', clip: 'Video #', audio: 'Audio only', best: 'Best quality', muted: 'Video without sound',
+   queued: 'Queued…', downloading: 'Downloading on server', saving: 'Saving file',
+   done: 'Done, file saved', cancel: 'Cancel', badLink: 'Enter a valid link',

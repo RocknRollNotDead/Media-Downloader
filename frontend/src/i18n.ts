@@ -1,0 +1,22 @@
+const ru = {
+  title: 'Загрузчик медиа', link: 'Ссылка на видео', find: 'Найти', paste: 'Вставить', pasteFailed: 'Браузер не дал прочитать буфер обмена, вставьте вручную', searching: 'Ищу варианты…',
+  video: 'Видео', clip: 'Видео №', audio: 'Только звук', best: 'Лучшее качество', muted: 'Видео без звука',
+  queued: 'В очереди…', downloading: 'Скачивание на сервере', saving: 'Сохранение файла',
+  done: 'Готово, файл сохранён', cancel: 'Отмена', badLink: 'Введите корректную ссылку',
+  lookupFailed: 'Не удалось получить варианты для этой ссылки', failed: 'Не удалось скачать',
+  howTitle: 'Как пользоваться', how: 'Вставьте ссылку, нажмите «Найти» и выберите нужный вариант.',
+  sites: 'Поддерживаемые сайты',
+};
+
+const en: typeof ru = {
+  title: 'Media Downloader', link: 'Video link', find: 'Find', paste: 'Paste', pasteFailed: 'The browser blocked the clipboard, paste manually', searching: 'Looking up options…',
+  video: 'Video', clip: 'Video #', audio: 'Audio only', best: 'Best quality', muted: 'Video without sound',
+  queued: 'Queued…', downloading: 'Downloading on server', saving: 'Saving file',
+  done: 'Done, file saved', cancel: 'Cancel', badLink: 'Enter a valid link',
+  lookupFailed: 'Could not get options for this link', failed: 'Download failed',
+  howTitle: 'How to use', how: 'Paste a link, press “Find” and pick an option.',
+  sites: 'Supported sites',
+};
+
+export const lang = import.meta.env.VITE_LANG === 'en' ? 'en' : 'ru';
+export const t = lang === 'en' ? en : ru;

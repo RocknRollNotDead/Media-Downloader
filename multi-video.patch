@@ -1,0 +1,229 @@
+diff --git a/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java b/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
+index 141767f..bdacae4 100644
+--- a/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
++++ b/backend/src/main/java/com/scrappyz/ytdlp/download/api/controller/FormatsController.java
+@@ -37,7 +37,8 @@ public class FormatsController {
+ 
+     public record FormatsRequest(String url) {}
+     public record VideoOption(String value, String label) {}
+-    public record FormatsResponse(String title, List<VideoOption> video) {}
++    public record Item(Integer index, Double duration, List<VideoOption> video) {}
++    public record FormatsResponse(String title, List<Item> items) {}
+ 
+     @PostMapping
+     public ResponseEntity<?> formats(@RequestBody FormatsRequest request) throws IOException, InterruptedException {
+@@ -47,7 +48,7 @@ public class FormatsController {
+         }
+ 
+         List<String> commands = new ArrayList<>(List.of(
+-            paths.getYtdlpBinPath().toString(), "-J", "--no-playlist", "--no-warnings"));
++            paths.getYtdlpBinPath().toString(), "-J", "--no-playlist", "--playlist-items", "1-10", "--no-warnings"));
+         if(ytdlp.isUseCookies()) {
+             if(ytdlp.getCookiesPath() == null || ytdlp.getCookiesPath().isEmpty()) {
+                 commands.addAll(List.of("--cookies-from-browser", ytdlp.getBrowserCookies()));
+@@ -78,6 +79,20 @@ public class FormatsController {
+     }
+ 
+     private FormatsResponse parse(JsonNode info) {
++        List<Item> items = new ArrayList<>();
++        if(info.has("entries")) { // several videos behind one link
++            int position = 0;
++            for(JsonNode entry : info.path("entries")) {
++                position++;
++                items.add(item(entry.path("playlist_index").asInt(position), entry));
++            }
++        } else {
++            items.add(item(null, info));
++        }
++        return new FormatsResponse(info.path("title").asText(""), items);
++    }
++
++    private Item item(Integer index, JsonNode info) {
+         // bucket -> tallest mp4 format that falls into it
+         TreeMap<Integer, JsonNode> found = new TreeMap<>();
+         for(JsonNode f : info.path("formats")) {
+@@ -101,7 +116,8 @@ public class FormatsController {
+             // the short side is what people call "1080p", also for vertical video
+             video.add(new VideoOption(e.getKey() + "p", Math.min(width, height) + "p"));
+         }
+-        return new FormatsResponse(info.path("title").asText(""), video);
++        Double duration = info.hasNonNull("duration") ? info.get("duration").asDouble() : null; // seconds
++        return new Item(index, duration, video);
+     }
+ 
+     private ResponseEntity<Map<String, String>> error(String message) {
+diff --git a/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java b/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java
+index 534cf03..4cf938b 100644
+--- a/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java
++++ b/backend/src/main/java/com/scrappyz/ytdlp/download/api/dto/DownloadRequest.java
+@@ -13,5 +13,6 @@ public class DownloadRequest {
+     private String audioQuality;
+     private String audioFormat;
+     private boolean embedMetadata;
++    private Integer item; // 1-based video number when a link has several (not stored in DB)
+ 
+ }
+diff --git a/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java b/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java
+index 1f02c8f..9430cea 100644
+--- a/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java
++++ b/backend/src/main/java/com/scrappyz/ytdlp/download/domain/service/impl/YtdlpDownloadService.java
+@@ -299,6 +299,10 @@ public class YtdlpDownloadService implements DownloadService {
+             commands.addAll(Arrays.asList("--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"));
+         }
+         commands.addAll(Arrays.asList("-f", format));
++        commands.add("--no-playlist");
++        if(request.getItem() != null) {
++            commands.addAll(Arrays.asList("--playlist-items", String.valueOf(request.getItem())));
++        }
+         if(t == RequestType.AUDIO_ONLY) { // Extract and convert audio with ffmpeg
+             commands.addAll(Arrays.asList("-x", "--audio-format", audFormat.equals("default") ? "best" : audFormat));
+             if(!audQuality.equals("best") && !audQuality.equals("worst")) {
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 2f46b8d..03ff8ea 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -9,7 +9,16 @@ import { parseFilenameFromContentDisposition } from './utils';
+ import ProgressBar from './components/ProgressBar';
+ import type { DownloadRequest } from './types/download';
+ 
+-type Info = { url: string; title: string; video: { value: string; label: string }[] };
++type Item = { index: number | null; duration: number | null; video: { value: string; label: string }[] };
++type Info = { url: string; title: string; items: Item[] };
++
++const time = (seconds: number) => {
++  const total = Math.round(seconds);
++  const h = Math.floor(total / 3600);
++  const m = Math.floor((total % 3600) / 60);
++  const ss = String(total % 60).padStart(2, '0');
++  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
++};
+ 
+ // Characters Windows and other systems do not allow in file names
+ const safeName = (title: string) =>
+@@ -49,7 +58,7 @@ function App() {
+       });
+       if (!response.ok) throw new Error();
+       const data = await response.json();
+-      setInfo({ url: link, title: data.title, video: data.video });
++      setInfo({ url: link, title: data.title, items: data.items });
+     } catch {
+       setError(t.lookupFailed);
+     } finally {
+@@ -111,7 +120,7 @@ function App() {
+     });
+   };
+ 
+-  const start = async (options: Partial<DownloadRequest>) => {
++  const start = async (item: number | null, options: Partial<DownloadRequest>) => {
+     if (!info) return;
+     setBusy(true);
+     setError('');
+@@ -123,13 +132,13 @@ function App() {
+       const response = await fetch(api + '/downloads', {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify({ url: info.url, embedMetadata: true, ...options }),
++        body: JSON.stringify({ url: info.url, embedMetadata: true, item, ...options }),
+       });
+       const data = await response.json();
+       if (!response.ok) return fail(data.message);
+ 
+       requestId.current = data.requestId;
+-      watch(data.requestId, info.title);
++      watch(data.requestId, item ? `${safeName(info.title).slice(0, 140)} ${item}` : info.title);
+     } catch {
+       fail();
+     }
+@@ -142,8 +151,8 @@ function App() {
+     await fetch(`${api}/downloads/${requestId.current}`, { method: 'DELETE' }).catch(() => {});
+   };
+ 
+-  const video = (quality: string) =>
+-    start({ requestType: muted ? 'video_only' : 'video', videoQuality: quality, videoFormat: 'mp4' });
++  const video = (item: number | null, quality: string) =>
++    start(item, { requestType: muted ? 'video_only' : 'video', videoQuality: quality, videoFormat: 'mp4' });
+ 
+   return (
+     <MantineProvider defaultColorScheme="light">
+@@ -162,24 +171,31 @@ function App() {
+         {info && (
+           <Stack gap="xs">
+             <Text fw={700}>{info.title}</Text>
+-            <Text size="sm">{t.video}</Text>
+-            <Group gap="xs">
+-              {info.video.length > 0
+-                ? info.video.map((v) => (
+-                    <Button key={v.value} variant="default" disabled={busy} onClick={() => video(v.value)}>{v.label}</Button>
+-                  ))
+-                : <Button variant="default" disabled={busy} onClick={() => video('best')}>{t.best}</Button>}
+-            </Group>
+             <Checkbox label={t.muted} checked={muted} disabled={busy} onChange={(e) => setMuted(e.currentTarget.checked)} />
+-            <Text size="sm">{t.audio}</Text>
+-            <Group gap="xs">
+-              {['mp3', 'm4a'].map((format) => (
+-                <Button key={format} variant="default" disabled={busy}
+-                  onClick={() => start({ requestType: 'audio_only', audioFormat: format, audioQuality: 'best' })}>
+-                  {format.toUpperCase()}
+-                </Button>
+-              ))}
+-            </Group>
++            {info.items.map((item) => (
++              <Stack key={item.index ?? 0} gap="xs">
++                <Text size="sm">
++                  {item.index ? t.clip + item.index : t.video}
++                  {item.duration != null && ` · ${time(item.duration)}`}
++                </Text>
++                <Group gap="xs">
++                  {item.video.length > 0
++                    ? item.video.map((v) => (
++                        <Button key={v.value} variant="default" disabled={busy} onClick={() => video(item.index, v.value)}>{v.label}</Button>
++                      ))
++                    : <Button variant="default" disabled={busy} onClick={() => video(item.index, 'best')}>{t.best}</Button>}
++                </Group>
++                <Group gap="xs">
++                  <Text size="sm">{t.audio}:</Text>
++                  {['mp3', 'm4a'].map((format) => (
++                    <Button key={format} variant="default" disabled={busy}
++                      onClick={() => start(item.index, { requestType: 'audio_only', audioFormat: format, audioQuality: 'best' })}>
++                      {format.toUpperCase()}
++                    </Button>
++                  ))}
++                </Group>
++              </Stack>
++            ))}
+           </Stack>
+         )}
+ 
+diff --git a/frontend/src/i18n.ts b/frontend/src/i18n.ts
+index b8393bb..b9a66ed 100644
+--- a/frontend/src/i18n.ts
++++ b/frontend/src/i18n.ts
+@@ -1,6 +1,6 @@
+ const ru = {
+   title: 'Загрузчик медиа', link: 'Ссылка на видео', find: 'Найти', searching: 'Ищу варианты…',
+-  video: 'Видео', audio: 'Только звук', best: 'Лучшее качество', muted: 'Видео без звука',
++  video: 'Видео', clip: 'Видео №', audio: 'Только звук', best: 'Лучшее качество', muted: 'Видео без звука',
+   queued: 'В очереди…', downloading: 'Скачивание на сервере', saving: 'Сохранение файла',
+   done: 'Готово, файл сохранён', cancel: 'Отмена', badLink: 'Введите корректную ссылку',
+   lookupFailed: 'Не удалось получить варианты для этой ссылки', failed: 'Не удалось скачать',
+@@ -10,7 +10,7 @@ const ru = {
+ 
+ const en: typeof ru = {
+   title: 'Media Downloader', link: 'Video link', find: 'Find', searching: 'Looking up options…',
+-  video: 'Video', audio: 'Audio only', best: 'Best quality', muted: 'Video without sound',
++  video: 'Video', clip: 'Video #', audio: 'Audio only', best: 'Best quality', muted: 'Video without sound',
+   queued: 'Queued…', downloading: 'Downloading on server', saving: 'Saving file',
+   done: 'Done, file saved', cancel: 'Cancel', badLink: 'Enter a valid link',
+   lookupFailed: 'Could not get options for this link', failed: 'Download failed',
+diff --git a/frontend/src/types/download.ts b/frontend/src/types/download.ts
+index 6371755..9cfeca6 100644
+--- a/frontend/src/types/download.ts
++++ b/frontend/src/types/download.ts
+@@ -10,6 +10,7 @@ export interface DownloadRequest {
+   videoFormat?: string,
+   audioQuality?: string,
+   audioFormat?: string,
++  item?: number | null,
+   embedMetadata: boolean,
+   outputName?: string
+ };

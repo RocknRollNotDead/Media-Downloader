@@ -13,5 +13,6 @@ public class DownloadRequest {
     private String audioQuality;
     private String audioFormat;
     private boolean embedMetadata;
+    private Integer item; // 1-based video number when a link has several (not stored in DB)
 
 }

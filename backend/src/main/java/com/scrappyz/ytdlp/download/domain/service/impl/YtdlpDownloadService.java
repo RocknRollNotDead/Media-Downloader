@@ -299,6 +299,10 @@ public class YtdlpDownloadService implements DownloadService {
             commands.addAll(Arrays.asList("--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"));
         }
         commands.addAll(Arrays.asList("-f", format));
+        commands.add("--no-playlist");
+        if(request.getItem() != null) {
+            commands.addAll(Arrays.asList("--playlist-items", String.valueOf(request.getItem())));
+        }
         if(t == RequestType.AUDIO_ONLY) { // Extract and convert audio with ffmpeg
             commands.addAll(Arrays.asList("-x", "--audio-format", audFormat.equals("default") ? "best" : audFormat));
             if(!audQuality.equals("best") && !audQuality.equals("worst")) {

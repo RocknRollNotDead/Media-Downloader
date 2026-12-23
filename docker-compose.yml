@@ -26,16 +26,20 @@ services:
       DOWNLOADER_DB_USERNAME: postgres
       DOWNLOADER_DB_PASSWORD: password
       # в контейнере нет Firefox, без этого падает каждое скачивание
-      YTDLP_USECOOKIES: "false"
+      YTDLP_USECOOKIES: "true"
       RESOURCE_MAXSTORAGE: 5GB
       RESOURCE_EXPIRYTIME: 2h
       DOWNLOAD_TIMEOUT: 30m
       HTTP_PROXY: http://host.docker.internal:10809
       HTTPS_PROXY: http://host.docker.internal:10809
+      YTDLP_COOKIESPATH: /app/cookies/cookies.txt
+      YTDLP_JSRUNTIME: deno
+
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - downloads:/app/storage
+      - ./cookies:/app/cookies
 
   frontend:
     image: node:22

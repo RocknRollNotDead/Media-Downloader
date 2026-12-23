@@ -10,6 +10,7 @@ export interface DownloadRequest {
   videoFormat?: string,
   audioQuality?: string,
   audioFormat?: string,
+  item?: number | null,
   embedMetadata: boolean,
   outputName?: string
 };
