@@ -1,5 +1,6 @@
 package com.scrappyz.ytdlp.download.domain.service.impl;
 
+import com.scrappyz.ytdlp.download.domain.model.SseStatus;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -76,6 +77,7 @@ public class YtdlpDownloadService implements DownloadService {
 
     private final DownloadResourceHelper resourceHelper;
     private final YtdlpDownloadProcessHandler downloadProcessHandler;
+    private final com.scrappyz.ytdlp.download.domain.service.helper.CookieStore cookieStore;
 
     // Constants
     private static final SortedSet<Integer> videoQuality = new TreeSet<>(
@@ -285,7 +287,10 @@ public class YtdlpDownloadService implements DownloadService {
         // Compile commands
         List<String> commands = new ArrayList<>();
         commands.add(paths.getYtdlpBinPath().toString());
-        if(ytdlpProperties.isUseCookies()) {
+        java.nio.file.Path cookieCopy = cookieStore.copyForRun();
+        if(cookieCopy != null) {
+            commands.addAll(Arrays.asList("--cookies", cookieCopy.toString(), "--js-runtime", ytdlpProperties.getJsRuntime()));
+        } else if(ytdlpProperties.isUseCookies()) {
             log.info("[YtdlpDownloadService.download] Cookies Path: " + ytdlpProperties.getCookiesPath());
             if(ytdlpProperties.getCookiesPath() == null || ytdlpProperties.getCookiesPath().isEmpty()) { // Use browser
                 commands.addAll(Arrays.asList("--cookies-from-browser", ytdlpProperties.getBrowserCookies()));
@@ -332,6 +337,7 @@ public class YtdlpDownloadService implements DownloadService {
 
         // Run the download process
         YtdlpProcessResult processResult = new YtdlpProcessResult();
+        final String jobId = id;
         try {
             DownloadProgressHelper progressHelper = progressHelperProvider.getObject();
             processResult = downloadProcessHandler.runProcess(
@@ -341,6 +347,7 @@ public class YtdlpDownloadService implements DownloadService {
                     return progressHelper.processLine(line, requestId); // Or handle the output line as needed
                 },
                 (line) -> {
+                    reportClipProgress(jobId, line, from, to);
                     return parseError(line); // Or handle the error line as needed
                 }
             );
@@ -351,6 +358,8 @@ public class YtdlpDownloadService implements DownloadService {
             sseService.removeEmitter(id);
             downloadRepositoryService.updateRequestStatusById(id, "failed");
             throw new DownloadFailedException();
+        } finally {
+            cookieStore.discard(cookieCopy);
         }
 
         if(downloadProcessHandler.isProcessCancelled(id)) {
@@ -663,4 +672,17 @@ public class YtdlpDownloadService implements DownloadService {
     }
     // ---HELPER METHODS---
 
+
+    private static final java.util.regex.Pattern FFMPEG_TIME = java.util.regex.Pattern.compile("time=(\\d+):(\\d\\d):(\\d\\d)");
+
+    // For clips ffmpeg does the download and reports how far into the fragment it is
+    private void reportClipProgress(String id, String line, Integer from, Integer to) {
+        if(from == null || to == null || to <= from) return;
+        var match = FFMPEG_TIME.matcher(line);
+        if(!match.find()) return;
+        int done = Integer.parseInt(match.group(1)) * 3600 + Integer.parseInt(match.group(2)) * 60 + Integer.parseInt(match.group(3));
+        if(sseService.getEmitterStatus(id) == SseStatus.ACTIVE) {
+            sseService.sendProgress(id, Math.min(99, done * 100 / (to - from)), "clip");
+        }
+    }
 }

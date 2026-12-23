@@ -34,6 +34,7 @@ public class FormatsController {
     private final PathProperties paths;
     private final YtdlpProperties ytdlp;
     private final ObjectMapper mapper;
+    private final com.scrappyz.ytdlp.download.domain.service.helper.CookieStore cookies;
 
     public record FormatsRequest(String url) {}
     public record VideoOption(String value, String label) {}
@@ -49,7 +50,10 @@ public class FormatsController {
 
         List<String> commands = new ArrayList<>(List.of(
             paths.getYtdlpBinPath().toString(), "-J", "--no-playlist", "--playlist-items", "1-10", "--no-warnings"));
-        if(ytdlp.isUseCookies()) {
+        java.nio.file.Path cookieCopy = cookies.copyForRun();
+        if(cookieCopy != null) {
+            commands.addAll(List.of("--cookies", cookieCopy.toString()));
+        } else if(ytdlp.isUseCookies()) {
             if(ytdlp.getCookiesPath() == null || ytdlp.getCookiesPath().isEmpty()) {
                 commands.addAll(List.of("--cookies-from-browser", ytdlp.getBrowserCookies()));
             } else {
@@ -73,6 +77,7 @@ public class FormatsController {
             }
             return ResponseEntity.ok(parse(mapper.readTree(out)));
         } finally {
+            cookies.discard(cookieCopy);
             out.delete();
             err.delete();
         }

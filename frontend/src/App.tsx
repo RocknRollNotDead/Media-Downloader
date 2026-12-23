@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { MantineProvider, Button, Checkbox, Group, Stack, Text, TextInput, Title } from '@mantine/core';
 import '@mantine/core/styles.css';
 
 import { api, supportedSites } from './globals';
 import { t, lang } from './i18n';
 import { color } from './themes';
-import { parseFilenameFromContentDisposition } from './utils';
+import { useJobs } from './hooks/useJobs';
+import Cookies from './components/Cookies';
 import ProgressBar from './components/ProgressBar';
 import type { DownloadRequest } from './types/download';
 
@@ -44,17 +45,12 @@ function App() {
   const [info, setInfo] = useState<Info | null>(loadInfo);
   const [muted, setMuted] = useState(false);
   const [searching, setSearching] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const requestId = useRef<string | null>(null);
-  const events = useRef<EventSource | null>(null);
+  const { jobs, history, add, remove, clearHistory } = useJobs();
 
   useEffect(() => {
     document.documentElement.lang = lang;
     document.title = t.title;
-    return () => events.current?.close();
   }, []);
 
   useEffect(() => {
@@ -68,7 +64,6 @@ function App() {
   // Editing the link keeps the current results; only a new search replaces them
   const changeUrl = (value: string) => {
     setUrl(value);
-    setMessage('');
     setError('');
   };
 
@@ -83,7 +78,6 @@ function App() {
   const find = async () => {
     const link = url.trim();
     setError('');
-    setMessage('');
     setInfo(null);
     if (!/^https?:\/\/\S+$/.test(link)) return setError(t.badLink);
 
@@ -105,62 +99,9 @@ function App() {
     }
   };
 
-  const fail = (details?: string) => {
-    events.current?.close();
-    setBusy(false);
-    setMessage('');
-    setError(details ? `${t.failed}: ${details}` : t.failed);
-  };
-
-  const save = async (id: string, title: string) => {
-    setMessage(t.saving);
-    setProgress(100);
-    try {
-      const response = await fetch(`${api}/downloads/${id}/file`);
-      if (!response.ok) return fail();
-
-      // The server names files by ID: keep its extension, use the real title
-      const serverName = parseFilenameFromContentDisposition(response.headers.get('Content-Disposition')) ?? '';
-      const extension = serverName.includes('.') ? serverName.slice(serverName.lastIndexOf('.')) : '';
-
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(await response.blob());
-      link.download = (safeName(title) || id) + extension;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-
-      setBusy(false);
-      setMessage(t.done);
-    } catch {
-      fail();
-    }
-  };
-
-  const watch = (id: string, title: string) => {
-    const source = new EventSource(`${api}/downloads/${id}/status`);
-    events.current = source;
-
-    source.addEventListener('status', (event: MessageEvent) => {
-      const { status } = JSON.parse(event.data);
-      if (status === 'completed') {
-        source.close();
-        save(id, title);
-      } else if (status === 'failed') {
-        fail();
-      }
-    });
-    source.addEventListener('progress', (event: MessageEvent) => {
-      setProgress(JSON.parse(event.data).progress);
-      setMessage(t.downloading);
-    });
-    // Fires for server errors (with data) and lost connections (without)
-    source.addEventListener('error', (event: MessageEvent) => {
-      fail(event.data ? JSON.parse(event.data).message : undefined);
-    });
-  };
-
-  const start = async (item: number | null, options: Partial<DownloadRequest>, quality = '') => {
+  const start = (item: number | null, options: Partial<DownloadRequest>, quality = '') => {
     if (!info) return;
+    setError('');
 
     // Clip bounds typed for this video; a t= in the link pre-fills "from"
     const source = info.items.find((i) => i.index === item)!;
@@ -175,36 +116,14 @@ function App() {
       clip = { start: startAt, end: endAt };
     }
 
-    setBusy(true);
-    setError('');
-    setProgress(0);
-    setMessage(clip ? t.cutting : t.queued);
-    requestId.current = null;
-
-    try {
-      const response = await fetch(api + '/downloads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: info.url, embedMetadata: true, item, ...clip, ...options }),
-      });
-      const data = await response.json();
-      if (!response.ok) return fail(data.message);
-
-      requestId.current = data.requestId;
-      const suffix = (item ? ` ${item}` : '') + (quality ? ` [${quality}]` : '')
-        + (clip ? ` (${time(clip.start)}-${time(clip.end)})`.replace(/:/g, '.') : '');
-      // shorten the title first so the suffix is never cut off
-      watch(data.requestId, (safeName(info.title).slice(0, 130) || data.requestId) + suffix);
-    } catch {
-      fail();
-    }
-  };
-
-  const cancel = async () => {
-    events.current?.close();
-    setBusy(false);
-    setMessage('');
-    await fetch(`${api}/downloads/${requestId.current}`, { method: 'DELETE' }).catch(() => {});
+    const suffix = (item ? ` ${item}` : '') + (quality ? ` [${quality}]` : '')
+      + (clip ? ` (${time(clip.start)}-${time(clip.end)})`.replace(/:/g, '.') : '');
+    add({
+      title: info.title + suffix,
+      name: (safeName(info.title).slice(0, 130) || 'video') + suffix,
+      thumbnail: source.thumbnail,
+      body: { url: info.url, embedMetadata: true, item, ...clip, ...options },
+    });
   };
 
   const fromValue = (item: Item) =>
@@ -222,11 +141,11 @@ function App() {
         <Title order={2} ta="center">{t.title}</Title>
         <form onSubmit={(e) => { e.preventDefault(); find(); }}>
           <Stack>
-            <TextInput label={t.link} placeholder="https://" value={url} disabled={busy}
+            <TextInput label={t.link} placeholder="https://" value={url}
               onChange={(e) => changeUrl(e.currentTarget.value)}
               rightSectionWidth={100}
-              rightSection={<Button type="button" size="compact-sm" variant="default" disabled={busy || searching} onClick={paste}>{t.paste}</Button>} />
-            <Button type="submit" bg={color.light[0]} loading={searching} disabled={busy}>{t.find}</Button>
+              rightSection={<Button type="button" size="compact-sm" variant="default" disabled={searching} onClick={paste}>{t.paste}</Button>} />
+            <Button type="submit" bg={color.light[0]} loading={searching}>{t.find}</Button>
           </Stack>
         </form>
 
@@ -235,7 +154,7 @@ function App() {
         {info && (
           <Stack gap="xs">
             <Text fw={700}>{info.title}</Text>
-            <Checkbox label={t.muted} checked={muted} disabled={busy} onChange={(e) => setMuted(e.currentTarget.checked)} />
+            <Checkbox label={t.muted} checked={muted} onChange={(e) => setMuted(e.currentTarget.checked)} />
             {info.items.map((item) => (
               <Stack key={item.index ?? 0} gap="xs">
                 <Text size="sm">
@@ -250,22 +169,22 @@ function App() {
                 )}
                 <Text size="xs">{t.clipHint}</Text>
                 <Group gap="xs" grow>
-                  <TextInput label={t.from} placeholder="0:00" value={fromValue(item)} disabled={busy}
+                  <TextInput label={t.from} placeholder="0:00" value={fromValue(item)}
                     onChange={(e) => setRange(item, { from: e.currentTarget.value })} />
-                  <TextInput label={t.to} placeholder={item.duration != null ? time(item.duration) : ''} value={ranges[item.index ?? 0]?.to ?? ''} disabled={busy}
+                  <TextInput label={t.to} placeholder={item.duration != null ? time(item.duration) : ''} value={ranges[item.index ?? 0]?.to ?? ''}
                     onChange={(e) => setRange(item, { to: e.currentTarget.value })} />
                 </Group>
                 <Group gap="xs">
                   {item.video.length > 0
                     ? item.video.map((v) => (
-                        <Button key={v.value} variant="default" disabled={busy} onClick={() => video(item.index, v.value, v.label)}>{v.label}</Button>
+                        <Button key={v.value} variant="default" onClick={() => video(item.index, v.value, v.label)}>{v.label}</Button>
                       ))
-                    : <Button variant="default" disabled={busy} onClick={() => video(item.index, 'best')}>{t.best}</Button>}
+                    : <Button variant="default" onClick={() => video(item.index, 'best')}>{t.best}</Button>}
                 </Group>
                 <Group gap="xs">
                   <Text size="sm">{t.audio}:</Text>
                   {['mp3', 'm4a'].map((format) => (
-                    <Button key={format} variant="default" disabled={busy}
+                    <Button key={format} variant="default"
                       onClick={() => start(item.index, { requestType: 'audio_only', audioFormat: format, audioQuality: 'best' })}>
                       {format.toUpperCase()}
                     </Button>
@@ -276,14 +195,41 @@ function App() {
           </Stack>
         )}
 
-        {busy && (
-          <>
-            <ProgressBar progress={progress} message={`${message} ${progress > 0 ? progress + '%' : ''}`} style={{ fillColor: color.light[0] }} />
-            <Button variant="default" onClick={cancel}>{t.cancel}</Button>
-          </>
-        )}
-        {!busy && message && <Text ta="center">{message}</Text>}
         {error && <Text ta="center" c={color.light[0]}>{error}</Text>}
+
+        {jobs.map((job) => (
+          <Stack key={job.key} gap={4}>
+            <Group justify="space-between" wrap="nowrap">
+              <Text size="sm" lineClamp={2}>{job.title}</Text>
+              <Button size="compact-sm" variant="subtle" onClick={() => remove(job.key)}>
+                {job.state === 'done' || job.state === 'failed' ? t.remove : t.cancel}
+              </Button>
+            </Group>
+            {job.state === 'active' || job.state === 'saving'
+              ? <ProgressBar progress={job.progress} style={{ fillColor: color.light[0] }}
+                  message={`${job.state === 'saving' ? t.saving : t.downloading} ${job.progress}%`} />
+              : <Text size="xs">{job.state === 'waiting' ? t.waiting : job.state === 'done' ? t.done : `${t.failed} ${job.error ?? ''}`}</Text>}
+          </Stack>
+        ))}
+
+        <Cookies />
+
+        {history.length > 0 && (
+          <Stack gap="xs">
+            <Group justify="space-between">
+              <Title order={4}>{t.history}</Title>
+              <Button size="compact-sm" variant="subtle" onClick={clearHistory}>{t.clear}</Button>
+            </Group>
+            {history.map((past) => (
+              <Group key={past.date} wrap="nowrap">
+                {past.thumbnail && <img src={past.thumbnail} alt="" width={72} referrerPolicy="no-referrer"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+                <Text size="sm" lineClamp={2} style={{ flex: 1 }}>{past.title}</Text>
+                <Button size="compact-sm" variant="default" onClick={() => add(past)}>{t.again}</Button>
+              </Group>
+            ))}
+          </Stack>
+        )}
 
         <Title order={4} mt="xl">{t.howTitle}</Title>
         <Text size="sm">{t.how}</Text>

@@ -5,6 +5,8 @@ const ru = {
   queued: 'В очереди…', downloading: 'Скачивание на сервере', saving: 'Сохранение файла',
   done: 'Готово, файл сохранён', cancel: 'Отмена', badLink: 'Введите корректную ссылку',
   lookupFailed: 'Не удалось получить варианты для этой ссылки', failed: 'Не удалось скачать',
+  waiting: 'В очереди', history: 'История', again: 'Скачать ещё раз', clear: 'Очистить', remove: 'Убрать',
+  upload: 'Загрузить файл', cookiesOn: 'загружены', cookiesOff: 'нет', cookiesBad: 'Нужен cookies.txt в формате Netscape',
   howTitle: 'Как пользоваться', how: 'Вставьте ссылку, нажмите «Найти» и выберите нужный вариант.',
   sites: 'Поддерживаемые сайты',
 };
@@ -16,6 +18,8 @@ const en: typeof ru = {
   queued: 'Queued…', downloading: 'Downloading on server', saving: 'Saving file',
   done: 'Done, file saved', cancel: 'Cancel', badLink: 'Enter a valid link',
   lookupFailed: 'Could not get options for this link', failed: 'Download failed',
+  waiting: 'Waiting', history: 'History', again: 'Download again', clear: 'Clear', remove: 'Remove',
+  upload: 'Upload file', cookiesOn: 'loaded', cookiesOff: 'none', cookiesBad: 'A Netscape-format cookies.txt is required',
   howTitle: 'How to use', how: 'Paste a link, press “Find” and pick an option.',
   sites: 'Supported sites',
 };
