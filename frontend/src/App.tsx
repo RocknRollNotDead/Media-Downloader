@@ -24,6 +24,11 @@ const time = (seconds: number) => {
 const safeName = (title: string) =>
   title.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150).replace(/[. ]+$/, '');
 
+// The last search survives a reload until the next one
+const loadInfo = (): Info | null => {
+  try { return JSON.parse(localStorage.getItem('info') ?? 'null'); } catch { return null; }
+};
+
 // Storage can be blocked by browser settings, so every access is guarded
 const loadUrl = () => {
   try { return localStorage.getItem('url') ?? ''; } catch { return ''; }
@@ -36,7 +41,7 @@ const seconds = (text: string) =>
 function App() {
   const [ranges, setRanges] = useState<Record<number, { from?: string; to?: string }>>({});
   const [url, setUrl] = useState(loadUrl);
-  const [info, setInfo] = useState<Info | null>(null);
+  const [info, setInfo] = useState<Info | null>(loadInfo);
   const [muted, setMuted] = useState(false);
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -56,9 +61,13 @@ function App() {
     try { localStorage.setItem('url', url); } catch { /* not saved */ }
   }, [url]);
 
+  useEffect(() => {
+    try { localStorage.setItem('info', JSON.stringify(info)); } catch { /* not saved */ }
+  }, [info]);
+
+  // Editing the link keeps the current results; only a new search replaces them
   const changeUrl = (value: string) => {
     setUrl(value);
-    setInfo(null);
     setMessage('');
     setError('');
   };
