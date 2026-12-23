@@ -31,6 +31,7 @@ services:
       RESOURCE_EXPIRYTIME: 2h
       DOWNLOAD_TIMEOUT: 30m
       HTTP_PROXY: http://host.docker.internal:10809
+      http_proxy: http://host.docker.internal:10809
       HTTPS_PROXY: http://host.docker.internal:10809
       YTDLP_COOKIESPATH: /app/cookies/cookies.txt
       YTDLP_JSRUNTIME: deno
