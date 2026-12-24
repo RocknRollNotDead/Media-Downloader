@@ -19,18 +19,21 @@
 напишите `powershell` в адресной строке и нажмите Enter.
 
 **4. Создайте файл настроек.** Выполните `notepad .env` (Linux: `nano .env`), согласитесь
-создать файл, впишите две строки и сохраните:
+создать файл, впишите строки и сохраните:
 
+    COMPOSE_PROFILES=bot
     TELEGRAM_BOT_TOKEN=ваш_токен
     TELEGRAM_ALLOWED_IDS=
 
+Первая строка включает бота. Без неё запустится только сайт (http://localhost:5001).
+
 **5. Запустите** (первый раз это занимает несколько минут):
 
-    docker compose -f docker-compose.bot.yml up -d --build
+    docker compose up -d --build
 
 **6. Разрешите себе доступ.** Напишите своему боту любое сообщение, он промолчит. Выполните
 
-    docker compose -f docker-compose.bot.yml logs bot
+    docker compose logs bot
 
 Найдите строку `Ignored user ID 123456789`. Это ваш номер. Впишите его в `.env` после
 `TELEGRAM_ALLOWED_IDS=` (несколько людей через запятую) и повторите команду из пункта 5.
@@ -50,14 +53,13 @@
 **2. Отключите бота от обычного сервера Telegram.** Подставьте свой токен (слово `bot`
 перед ним остаётся). В Linux вместо `curl.exe` пишите `curl`:
 
-    docker compose -f docker-compose.bot.yml stop bot
+    docker compose stop bot
     curl.exe "https://api.telegram.org/botВАШ_ТОКЕН/logOut"
 
 Нужен ответ `"ok":true`.
 
-**3. Добавьте в `.env`:**
+**3. В `.env` замените первую строку на `COMPOSE_PROFILES=bot,big` и добавьте:**
 
-    COMPOSE_PROFILES=big
     TELEGRAM_API_ID=ваш_api_id
     TELEGRAM_API_HASH=ваш_api_hash
     TELEGRAM_API_URL=http://telegram-api:8081
@@ -65,7 +67,7 @@
 
 **4. Запустите снова:**
 
-    docker compose -f docker-compose.bot.yml up -d --build
+    docker compose up -d --build
 
 Этому серверу нужен прямой доступ к Telegram. Если Telegram у вас заблокирован,
 включите VPN для всей системы.
@@ -79,10 +81,19 @@
 
 Первая строка нужна для скачивания с сайтов, вторая для связи с Telegram.
 
+## Сайт с других устройств домашней сети
+
+Добавьте в `.env`, подставив адрес компьютера в вашей сети, и повторите запуск:
+
+    BIND=0.0.0.0
+    VITE_API_URL=http://192.168.0.110:8080
+
+Пароля на сайте нет: не открывайте эти порты в интернет.
+
 ## Управление и проблемы
 
-- Остановить: `docker compose -f docker-compose.bot.yml down`
+- Остановить: `docker compose down`
 - Обновить: замените файлы проекта (свой `.env` сохраните) и повторите запуск.
-- Бот молчит: посмотрите `docker compose -f docker-compose.bot.yml logs bot`.
+- Бот молчит: посмотрите `docker compose logs bot`.
 - `HTTP 409` в логах: где-то запущена вторая копия бота с тем же токеном, остановите её.
 - Не коммитьте файл `.env` и никому его не отправляйте.

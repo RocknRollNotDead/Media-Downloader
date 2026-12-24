@@ -17,14 +17,18 @@ public class Bot {
 
     static final ObjectMapper JSON = new ObjectMapper();
     static final String BACKEND = env("BACKEND_URL", "http://backend:8080/api/v1");
-    static final String TELEGRAM = env("TELEGRAM_API_URL", "https://api.telegram.org") + "/bot" + env("TELEGRAM_BOT_TOKEN", "");
-    static final long MAX_BYTES = Long.parseLong(env("MAX_FILE_MB", "50")) * 1_000_000;
+    static final String CLOUD = "https://api.telegram.org";
+    // with api_id and api_hash the files go through our own Bot API server
+    static final boolean LOCAL = !env("TELEGRAM_API_ID", "").isEmpty();
+    static final String TELEGRAM = env("TELEGRAM_API_URL", LOCAL ? "http://telegram-api:8081" : CLOUD)
+            + "/bot" + env("TELEGRAM_BOT_TOKEN", "");
+    static final long MAX_BYTES = Long.parseLong(env("MAX_FILE_MB", LOCAL ? "2000" : "50")) * 1_000_000;
     static final Set<String> ALLOWED = new HashSet<>(Arrays.asList(env("TELEGRAM_ALLOWED_IDS", "").split("[,\\s]+")));
     static final Pattern LINK = Pattern.compile("https?://\\S+");
     static final Pattern RANGE = Pattern.compile("(?<!\\S)([\\d:]+)-([\\d:]+)(?!\\S)");
 
     static final HttpClient backend = HttpClient.newHttpClient();
-    static final HttpClient telegram = telegramClient();
+    static final HttpClient telegram = telegramClient(!LOCAL);
     static final ExecutorService workers = Executors.newCachedThreadPool();
     static final Semaphore downloads = new Semaphore(3);
     static final Map<String, Pick> picks = new ConcurrentHashMap<>();
@@ -42,10 +46,10 @@ public class Bot {
     }
 
     // only Telegram goes through the proxy, the backend is local
-    static HttpClient telegramClient() {
+    static HttpClient telegramClient(boolean useProxy) {
         var builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20));
         // a local Bot API server is reached directly
-        String proxy = env("TELEGRAM_API_URL", "").isEmpty() ? env("TELEGRAM_PROXY", "") : "";
+        String proxy = useProxy ? env("TELEGRAM_PROXY", "") : "";
         if (!proxy.isEmpty()) {
             URI uri = URI.create(proxy);
             builder.proxy(ProxySelector.of(new InetSocketAddress(uri.getHost(), uri.getPort())));
@@ -59,6 +63,7 @@ public class Bot {
             System.exit(1);
         }
         System.out.println("Bot started. Allowed IDs: " + ALLOWED);
+        if (LOCAL && env("TELEGRAM_API_URL", "").isEmpty()) leaveCloud();
         long offset = 0;
         while (true) {
             try {
@@ -74,6 +79,21 @@ public class Bot {
         }
     }
 
+    // Telegram requires logOut before a bot moves to a local server; repeating it is harmless
+    static void leaveCloud() throws InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(CLOUD + "/bot" + env("TELEGRAM_BOT_TOKEN", "") + "/logOut"))
+                .timeout(Duration.ofSeconds(30)).build();
+        while (true) {
+            try {
+                telegramClient(true).send(request, BodyHandlers.discarding());
+                return;
+            } catch (IOException e) {
+                System.err.println("Telegram is unreachable: " + e.getClass().getSimpleName());
+                Thread.sleep(5000);
+            }
+        }
+    }
+
     static void handle(JsonNode update) {
         boolean button = update.has("callback_query");
         JsonNode event = button ? update.get("callback_query") : update.path("message");
@@ -82,6 +102,11 @@ public class Bot {
         // strangers and groups get no answer at all
         if (!ALLOWED.contains(user) || !"private".equals(message.path("chat").path("type").asText())) {
             System.out.println("Ignored user ID " + user);
+            // first run, nobody is configured yet: tell the person which number to put into .env
+            if (ALLOWED.stream().allMatch(String::isBlank) && "private".equals(message.path("chat").path("type").asText())) {
+                try { say(message.path("chat").path("id").asLong(), "Ваш ID: " + user + ". Впишите его в TELEGRAM_ALLOWED_IDS в файле .env и перезапустите бота."); }
+                catch (Exception ignored) {}
+            }
             return;
         }
         long chat = message.path("chat").path("id").asLong();
