@@ -25,11 +25,16 @@ public class Bot {
 
     static final HttpClient backend = HttpClient.newHttpClient();
     static final HttpClient telegram = telegramClient();
-    static final ExecutorService workers = Executors.newFixedThreadPool(3);
+    static final ExecutorService workers = Executors.newCachedThreadPool();
+    static final Semaphore downloads = new Semaphore(3);
+    static final Map<String, Pick> picks = new ConcurrentHashMap<>();
     static final Map<String, Choice> choices = new ConcurrentHashMap<>();
 
     /** What one button means. */
     record Choice(long chat, String title, Map<String, Object> request) {}
+
+    /** Several videos behind one link and the ones ticked so far. */
+    record Pick(String title, Map<String, Object> base, List<Integer> all, Set<Integer> selected) {}
 
     static String env(String name, String fallback) {
         String value = System.getenv(name);
@@ -39,7 +44,8 @@ public class Bot {
     // only Telegram goes through the proxy, the backend is local
     static HttpClient telegramClient() {
         var builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20));
-        String proxy = env("TELEGRAM_PROXY", "");
+        // a local Bot API server is reached directly
+        String proxy = env("TELEGRAM_API_URL", "").isEmpty() ? env("TELEGRAM_PROXY", "") : "";
         if (!proxy.isEmpty()) {
             URI uri = URI.create(proxy);
             builder.proxy(ProxySelector.of(new InetSocketAddress(uri.getHost(), uri.getPort())));
@@ -82,7 +88,9 @@ public class Bot {
         try {
             if (button) {
                 call("answerCallbackQuery", Map.of("callback_query_id", event.path("id").asText()));
-                Choice choice = choices.get(event.path("data").asText());
+                String data = event.path("data").asText();
+                if (data.startsWith("p|")) { pick(chat, message.path("message_id").asInt(), data.split("\\|")); return; }
+                Choice choice = choices.get(data);
                 if (choice == null) say(chat, "Кнопка устарела, пришлите ссылку ещё раз.");
                 else download(choice);
             } else {
@@ -114,31 +122,93 @@ public class Bot {
         JsonNode info = JSON.readTree(response.body());
         String title = info.path("title").asText("video");
 
+        List<Integer> indexes = new ArrayList<>();
         for (JsonNode item : info.path("items")) {
             Map<String, Object> base = new HashMap<>(clip);
             base.put("url", link.group());
             base.put("embedMetadata", true);
-            if (item.hasNonNull("index")) base.put("item", item.get("index").asInt());
+            String name = title;
+            if (item.hasNonNull("index")) {
+                int index = item.get("index").asInt();
+                base.put("item", index);
+                indexes.add(index);
+                name = title + " (видео " + index + ")";
+            }
 
             List<Map<String, String>> video = new ArrayList<>();
             for (JsonNode v : item.path("video")) {
-                video.add(button(chat, v.path("label").asText(), title, base,
+                video.add(button(chat, v.path("label").asText(), name, base,
                         Map.of("requestType", "video", "videoFormat", "mp4", "videoQuality", v.path("value").asText())));
             }
             if (video.isEmpty()) {
-                video.add(button(chat, "Видео", title, base,
+                video.add(button(chat, "Видео", name, base,
                         Map.of("requestType", "video", "videoFormat", "mp4", "videoQuality", "best")));
             }
             List<Map<String, String>> audio = new ArrayList<>();
             for (String format : List.of("mp3", "m4a")) {
-                audio.add(button(chat, format.toUpperCase(), title, base,
+                audio.add(button(chat, format.toUpperCase(), name, base,
                         Map.of("requestType", "audio_only", "audioFormat", format, "audioQuality", "best")));
             }
             List<List<Map<String, String>>> rows = new ArrayList<>();
             for (int i = 0; i < video.size(); i += 4) rows.add(video.subList(i, Math.min(i + 4, video.size())));
             rows.add(audio);
-            String caption = item.hasNonNull("index") ? title + " (видео " + item.get("index").asInt() + ")" : title;
-            call("sendMessage", Map.of("chat_id", chat, "text", caption, "reply_markup", Map.of("inline_keyboard", rows)));
+            call("sendMessage", Map.of("chat_id", chat, "text", name, "reply_markup", Map.of("inline_keyboard", rows)));
+        }
+
+        if (indexes.size() > 1) {
+            Map<String, Object> base = new HashMap<>(clip);
+            base.put("url", link.group());
+            base.put("embedMetadata", true);
+            String id = UUID.randomUUID().toString();
+            Pick pick = new Pick(title, base, indexes, new ConcurrentSkipListSet<>());
+            picks.put(id, pick);
+            call("sendMessage", Map.of("chat_id", chat, "text", "Или отметьте несколько видео и скачайте разом:",
+                    "reply_markup", keyboard(id, pick)));
+        }
+    }
+
+    static Map<String, Object> keyboard(String id, Pick pick) {
+        List<List<Map<String, String>>> rows = new ArrayList<>();
+        for (int index : pick.all()) {
+            String mark = pick.selected().contains(index) ? "✅ " : "⬜ ";
+            rows.add(List.of(key(mark + "Видео " + index, id, String.valueOf(index))));
+        }
+        rows.add(List.of(key("Отметить все", id, "all")));
+        rows.add(List.of(key("Скачать: лучшее", id, "best"), key("Скачать: поменьше", id, "480p")));
+        rows.add(List.of(key("Скачать: MP3", id, "mp3")));
+        return Map.of("inline_keyboard", rows);
+    }
+
+    static Map<String, String> key(String label, String id, String action) {
+        return Map.of("text", label, "callback_data", "p|" + id + "|" + action);
+    }
+
+    static void pick(long chat, int messageId, String[] data) throws Exception {
+        Pick pick = picks.get(data[1]);
+        if (pick == null) { say(chat, "Кнопка устарела, пришлите ссылку ещё раз."); return; }
+        String action = data[2];
+        if (action.matches("\\d+") || action.equals("all")) {
+            if (action.equals("all")) pick.selected().addAll(pick.all());
+            else if (!pick.selected().remove(Integer.valueOf(action))) pick.selected().add(Integer.valueOf(action));
+            try {
+                call("editMessageReplyMarkup", Map.of("chat_id", chat, "message_id", messageId, "reply_markup", keyboard(data[1], pick)));
+            } catch (IOException ignored) {
+                // Telegram answers with an error when nothing changed
+            }
+            return;
+        }
+        if (pick.selected().isEmpty()) { say(chat, "Сначала отметьте видео."); return; }
+        for (int index : List.copyOf(pick.selected())) {
+            Map<String, Object> request = new HashMap<>(pick.base());
+            request.put("item", index);
+            request.putAll(action.equals("mp3")
+                    ? Map.of("requestType", "audio_only", "audioFormat", "mp3", "audioQuality", "best")
+                    : Map.of("requestType", "video", "videoFormat", "mp4", "videoQuality", action));
+            try {
+                download(new Choice(chat, pick.title() + " (видео " + index + ")", request));
+            } catch (Exception e) {
+                say(chat, "Видео " + index + ": не удалось скачать.");
+            }
         }
     }
 
@@ -152,6 +222,15 @@ public class Bot {
     }
 
     static void download(Choice choice) throws Exception {
+        downloads.acquire();
+        try {
+            transfer(choice);
+        } finally {
+            downloads.release();
+        }
+    }
+
+    static void transfer(Choice choice) throws Exception {
         long chat = choice.chat();
         say(chat, "Скачиваю… Большое видео может занять несколько минут.");
         var response = post("/downloads", choice.request());
