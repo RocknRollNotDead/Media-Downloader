@@ -175,17 +175,20 @@ public class Bot {
             Matcher name = Pattern.compile("\\.(\\w+)\"?$").matcher(result.headers().firstValue("Content-Disposition").orElse(""));
             String extension = name.find() ? name.group(1) : "mp4";
             String title = choice.title().replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").trim();
-            upload(chat, file, title.substring(0, Math.min(title.length(), 80)) + "." + extension, extension);
+            upload(chat, file, title.substring(0, Math.min(title.length(), 80)) + "." + extension, extension, choice.title());
         } finally {
             Files.deleteIfExists(file);
         }
     }
 
-    static void upload(long chat, Path file, String name, String extension) throws Exception {
+    static void upload(long chat, Path file, String name, String extension, String title) throws Exception {
         String method = extension.equals("mp4") ? "sendVideo" : extension.matches("mp3|m4a") ? "sendAudio" : "sendDocument";
         String field = method.substring(4).toLowerCase();
         String line = "--" + UUID.randomUUID();
+        // the caption is shown under the file; Telegram allows 1024 characters
+        String caption = title.substring(0, Math.min(title.length(), 1000));
         String head = line + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chat + "\r\n"
+                + line + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n"
                 + line + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + name + "\"\r\n"
                 + "Content-Type: application/octet-stream\r\n\r\n";
         var response = telegram.send(HttpRequest.newBuilder(URI.create(TELEGRAM + "/" + method))
