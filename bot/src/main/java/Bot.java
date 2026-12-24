@@ -10,6 +10,7 @@ import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.*;
 
 /** Personal Telegram bot on top of the Media Downloader API. */
@@ -29,16 +30,18 @@ public class Bot {
 
     static final HttpClient backend = HttpClient.newHttpClient();
     static final HttpClient telegram = telegramClient(!LOCAL);
+    static final HttpClient web = telegramClient(true);   // for cover images
     static final ExecutorService workers = Executors.newCachedThreadPool();
     static final Semaphore downloads = new Semaphore(3);
     static final Map<String, Pick> picks = new ConcurrentHashMap<>();
     static final Map<String, Choice> choices = new ConcurrentHashMap<>();
 
     /** What one button means. */
-    record Choice(long chat, String title, Map<String, Object> request) {}
+    record Choice(long chat, String title, Map<String, Object> request, String pickId) {}
 
     /** Several videos behind one link and the ones ticked so far. */
-    record Pick(String title, Map<String, Object> base, List<Integer> all, Set<Integer> selected) {}
+    record Pick(String title, Map<String, Object> base, List<Integer> all, Set<Integer> selected,
+                Map<Integer, Integer> messages, Set<Integer> sent, AtomicInteger menu) {}
 
     static String env(String name, String fallback) {
         String value = System.getenv(name);
@@ -117,7 +120,10 @@ public class Bot {
                 if (data.startsWith("p|")) { pick(chat, message.path("message_id").asInt(), data.split("\\|")); return; }
                 Choice choice = choices.get(data);
                 if (choice == null) say(chat, "Кнопка устарела, пришлите ссылку ещё раз.");
-                else download(choice);
+                else if (download(choice)) {
+                    delete(chat, message.path("message_id").asInt());
+                    sent(chat, choice.pickId(), (Integer) choice.request().get("item"));
+                }
             } else {
                 offer(chat, event.path("text").asText());
             }
@@ -141,13 +147,15 @@ public class Bot {
             clip.put("start", from);
             clip.put("end", to);
         }
-        say(chat, "Ищу варианты…");
+        int searching = say(chat, "Ищу варианты…");
         var response = post("/formats", Map.of("url", link.group()));
         if (response.statusCode() != 200) { say(chat, "Не удалось получить варианты для этой ссылки."); return; }
         JsonNode info = JSON.readTree(response.body());
         String title = info.path("title").asText("video");
 
         List<Integer> indexes = new ArrayList<>();
+        Map<Integer, Integer> messages = new ConcurrentHashMap<>();
+        String pickId = UUID.randomUUID().toString();
         for (JsonNode item : info.path("items")) {
             Map<String, Object> base = new HashMap<>(clip);
             base.put("url", link.group());
@@ -162,34 +170,36 @@ public class Bot {
 
             List<Map<String, String>> video = new ArrayList<>();
             for (JsonNode v : item.path("video")) {
-                video.add(button(chat, v.path("label").asText(), name, base,
+                video.add(button(chat, v.path("label").asText(), name, pickId, base,
                         Map.of("requestType", "video", "videoFormat", "mp4", "videoQuality", v.path("value").asText())));
             }
             if (video.isEmpty()) {
-                video.add(button(chat, "Видео", name, base,
+                video.add(button(chat, "Видео", name, pickId, base,
                         Map.of("requestType", "video", "videoFormat", "mp4", "videoQuality", "best")));
             }
             List<Map<String, String>> audio = new ArrayList<>();
             for (String format : List.of("mp3", "m4a")) {
-                audio.add(button(chat, format.toUpperCase(), name, base,
+                audio.add(button(chat, format.toUpperCase(), name, pickId, base,
                         Map.of("requestType", "audio_only", "audioFormat", format, "audioQuality", "best")));
             }
             List<List<Map<String, String>>> rows = new ArrayList<>();
             for (int i = 0; i < video.size(); i += 4) rows.add(video.subList(i, Math.min(i + 4, video.size())));
             rows.add(audio);
-            call("sendMessage", Map.of("chat_id", chat, "text", name, "reply_markup", Map.of("inline_keyboard", rows)));
+            int sentId = preview(chat, item.path("thumbnail").asText(""), name, Map.of("inline_keyboard", rows));
+            if (item.hasNonNull("index")) messages.put(item.get("index").asInt(), sentId);
         }
 
         if (indexes.size() > 1) {
             Map<String, Object> base = new HashMap<>(clip);
             base.put("url", link.group());
             base.put("embedMetadata", true);
-            String id = UUID.randomUUID().toString();
-            Pick pick = new Pick(title, base, indexes, new ConcurrentSkipListSet<>());
-            picks.put(id, pick);
-            call("sendMessage", Map.of("chat_id", chat, "text", "Или отметьте несколько видео и скачайте разом:",
-                    "reply_markup", keyboard(id, pick)));
+            Pick pick = new Pick(title, base, indexes, new ConcurrentSkipListSet<>(), messages,
+                    ConcurrentHashMap.newKeySet(), new AtomicInteger());
+            picks.put(pickId, pick);
+            pick.menu().set(call("sendMessage", Map.of("chat_id", chat, "text", "Или отметьте несколько видео и скачайте разом:",
+                    "reply_markup", keyboard(pickId, pick))).path("result").path("message_id").asInt());
         }
+        delete(chat, searching);
     }
 
     static Map<String, Object> keyboard(String id, Pick pick) {
@@ -230,37 +240,95 @@ public class Bot {
                     ? Map.of("requestType", "audio_only", "audioFormat", "mp3", "audioQuality", "best")
                     : Map.of("requestType", "video", "videoFormat", "mp4", "videoQuality", action));
             try {
-                download(new Choice(chat, pick.title() + " (видео " + index + ")", request));
+                if (download(new Choice(chat, pick.title() + " (видео " + index + ")", request, data[1]))) {
+                    delete(chat, pick.messages().getOrDefault(index, 0));
+                    sent(chat, data[1], index);
+                    pick.selected().remove(index);
+                }
             } catch (Exception e) {
                 say(chat, "Видео " + index + ": не удалось скачать.");
             }
         }
     }
 
+    // the list with check marks goes away once every video has been sent
+    static void sent(long chat, String pickId, Integer index) {
+        Pick pick = picks.get(pickId);
+        if (pick == null || index == null) return;
+        pick.sent().add(index);
+        if (pick.sent().containsAll(pick.all())) delete(chat, pick.menu().get());
+    }
+
+    static void delete(long chat, int messageId) {
+        try {
+            call("deleteMessage", Map.of("chat_id", chat, "message_id", messageId));
+        } catch (Exception ignored) {
+            // already deleted
+        }
+    }
+
+    // The cover is downloaded here and uploaded: Telegram cannot fetch every site's images itself
+    static int preview(long chat, String thumbnail, String caption, Object keyboard) throws Exception {
+        if (thumbnail.startsWith("http")) {
+            try {
+                var image = web.send(HttpRequest.newBuilder(URI.create(thumbnail)).timeout(Duration.ofSeconds(20)).build(),
+                        BodyHandlers.ofByteArray());
+                if (image.statusCode() == 200) {
+                    var response = multipart("sendPhoto", "photo", "cover.jpg", BodyPublishers.ofByteArray(image.body()),
+                            Map.of("chat_id", String.valueOf(chat),
+                                    "caption", caption.substring(0, Math.min(caption.length(), 1000)),
+                                    "reply_markup", JSON.writeValueAsString(keyboard)));
+                    if (response.statusCode() == 200) return JSON.readTree(response.body()).path("result").path("message_id").asInt();
+                }
+            } catch (IOException | IllegalArgumentException e) {
+                System.out.println("No cover: " + e.getClass().getSimpleName());
+            }
+        }
+        return call("sendMessage", Map.of("chat_id", chat, "text", caption, "reply_markup", keyboard))
+                .path("result").path("message_id").asInt();
+    }
+
+    static HttpResponse<String> multipart(String method, String field, String name, HttpRequest.BodyPublisher content,
+            Map<String, String> fields) throws Exception {
+        String line = "--" + UUID.randomUUID();
+        StringBuilder head = new StringBuilder();
+        fields.forEach((key, value) -> head.append(line).append("\r\nContent-Disposition: form-data; name=\"")
+                .append(key).append("\"\r\n\r\n").append(value).append("\r\n"));
+        head.append(line).append("\r\nContent-Disposition: form-data; name=\"").append(field)
+                .append("\"; filename=\"").append(name).append("\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        return telegram.send(HttpRequest.newBuilder(URI.create(TELEGRAM + "/" + method))
+                .header("Content-Type", "multipart/form-data; boundary=" + line.substring(2))
+                .POST(BodyPublishers.concat(BodyPublishers.ofString(head.toString()), content,
+                        BodyPublishers.ofString("\r\n" + line + "--\r\n")))
+                .build(), BodyHandlers.ofString());
+    }
+
     // Telegram allows only 64 bytes of button data, so it holds just a key
-    static Map<String, String> button(long chat, String label, String title, Map<String, Object> base, Map<String, Object> extra) {
+    static Map<String, String> button(long chat, String label, String title, String pickId, Map<String, Object> base, Map<String, Object> extra) {
         Map<String, Object> request = new HashMap<>(base);
         request.putAll(extra);
         String key = UUID.randomUUID().toString();
-        choices.put(key, new Choice(chat, title, request));
+        choices.put(key, new Choice(chat, title, request, pickId));
         return Map.of("text", label, "callback_data", key);
     }
 
-    static void download(Choice choice) throws Exception {
+    static boolean download(Choice choice) throws Exception {
         downloads.acquire();
         try {
-            transfer(choice);
+            int status = say(choice.chat(), "Скачиваю… Большое видео может занять несколько минут.");
+            boolean ok = transfer(choice);
+            delete(choice.chat(), status);
+            return ok;
         } finally {
             downloads.release();
         }
     }
 
-    static void transfer(Choice choice) throws Exception {
+    static boolean transfer(Choice choice) throws Exception {
         long chat = choice.chat();
-        say(chat, "Скачиваю… Большое видео может занять несколько минут.");
         var response = post("/downloads", choice.request());
         String id = JSON.readTree(response.body()).path("requestId").asText();
-        if (response.statusCode() >= 300 || id.isEmpty()) { say(chat, "Сервер не принял запрос."); return; }
+        if (response.statusCode() >= 300 || id.isEmpty()) { say(chat, "Сервер не принял запрос."); return false; }
 
         // the status stream ends when the download does
         var status = backend.send(request("/downloads/" + id + "/status").build(), BodyHandlers.ofLines());
@@ -271,36 +339,28 @@ public class Bot {
         Path file = Files.createTempFile("bot", ".bin");
         try {
             var result = backend.send(request("/downloads/" + id + "/file").build(), BodyHandlers.ofFile(file));
-            if (result.statusCode() != 200) { say(chat, "Не удалось скачать."); return; }
+            if (result.statusCode() != 200) { say(chat, "Не удалось скачать."); return false; }
             if (Files.size(file) > MAX_BYTES) {
                 say(chat, "Файл " + Files.size(file) / 1_000_000 + " МБ больше лимита Telegram. Выберите качество ниже или фрагмент.");
-                return;
+                return false;
             }
             Matcher name = Pattern.compile("\\.(\\w+)\"?$").matcher(result.headers().firstValue("Content-Disposition").orElse(""));
             String extension = name.find() ? name.group(1) : "mp4";
             String title = choice.title().replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").trim();
-            upload(chat, file, title.substring(0, Math.min(title.length(), 80)) + "." + extension, extension, choice.title());
+            return upload(chat, file, title.substring(0, Math.min(title.length(), 80)) + "." + extension, extension, choice.title());
         } finally {
             Files.deleteIfExists(file);
         }
     }
 
-    static void upload(long chat, Path file, String name, String extension, String title) throws Exception {
+    static boolean upload(long chat, Path file, String name, String extension, String title) throws Exception {
         String method = extension.equals("mp4") ? "sendVideo" : extension.matches("mp3|m4a") ? "sendAudio" : "sendDocument";
-        String field = method.substring(4).toLowerCase();
-        String line = "--" + UUID.randomUUID();
         // the caption is shown under the file; Telegram allows 1024 characters
-        String caption = title.substring(0, Math.min(title.length(), 1000));
-        String head = line + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chat + "\r\n"
-                + line + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n"
-                + line + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + name + "\"\r\n"
-                + "Content-Type: application/octet-stream\r\n\r\n";
-        var response = telegram.send(HttpRequest.newBuilder(URI.create(TELEGRAM + "/" + method))
-                .header("Content-Type", "multipart/form-data; boundary=" + line.substring(2))
-                .POST(BodyPublishers.concat(BodyPublishers.ofString(head), BodyPublishers.ofFile(file),
-                        BodyPublishers.ofString("\r\n" + line + "--\r\n")))
-                .build(), BodyHandlers.ofString());
-        if (response.statusCode() != 200) say(chat, "Telegram не принял файл (код " + response.statusCode() + ").");
+        var response = multipart(method, method.substring(4).toLowerCase(), name, BodyPublishers.ofFile(file),
+                Map.of("chat_id", String.valueOf(chat), "caption", title.substring(0, Math.min(title.length(), 1000))));
+        if (response.statusCode() == 200) return true;
+        say(chat, "Telegram не принял файл (код " + response.statusCode() + ").");
+        return false;
     }
 
     static int seconds(String time) {
@@ -326,7 +386,7 @@ public class Bot {
         return JSON.readTree(response.body());
     }
 
-    static void say(long chat, String text) throws Exception {
-        call("sendMessage", Map.of("chat_id", chat, "text", text));
+    static int say(long chat, String text) throws Exception {
+        return call("sendMessage", Map.of("chat_id", chat, "text", text)).path("result").path("message_id").asInt();
     }
 }
