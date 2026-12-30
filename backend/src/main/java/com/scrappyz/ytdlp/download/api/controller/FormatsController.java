@@ -50,7 +50,7 @@ public class FormatsController {
         }
 
         List<String> commands = new ArrayList<>(List.of(
-            paths.getYtdlpBinPath().toString(), "-J", "--no-playlist", "--playlist-items", "1-10", "--no-warnings"));
+            paths.getYtdlpBinPath().toString(), "-J", "--no-playlist", "--playlist-items", "1-10", "--no-warnings", "--encoding", "utf-8"));
         java.nio.file.Path cookieCopy = cookies.copyForRun();
         if(cookieCopy != null) {
             commands.addAll(List.of("--cookies", cookieCopy.toString()));
@@ -68,14 +68,18 @@ public class FormatsController {
         File out = File.createTempFile("formats", ".json");
         File err = File.createTempFile("formats", ".log");
         try {
-            Process process = new ProcessBuilder(commands).redirectOutput(out).redirectError(err).start();
-            if(!process.waitFor(60, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                return error("Timed out while reading formats");
-            }
-            if(process.exitValue() != 0) {
-                log.warn("yt-dlp failed: {}", java.nio.file.Files.readString(err.toPath()));
-                return error("Could not read formats for this link");
+            // the first request sometimes fails on a flaky VPN or site, so try twice
+            for(int attempt = 1; ; attempt++) {
+                Process process = new ProcessBuilder(commands).redirectOutput(out).redirectError(err).start();
+                if(!process.waitFor(60, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    return error("Timed out while reading formats");
+                }
+                if(process.exitValue() == 0) break;
+                // not readString: it throws on text that is not valid UTF-8 (Windows messages)
+                log.warn("yt-dlp failed (attempt {}): {}", attempt,
+                    new String(java.nio.file.Files.readAllBytes(err.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+                if(attempt == 2) return error("Could not read formats for this link");
             }
             return ResponseEntity.ok(parse(mapper.readTree(out)));
         } finally {
