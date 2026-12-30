@@ -1,11 +1,16 @@
 # Media Downloader
 
 Скачивает видео и звук с YouTube, Instagram, X, VK и других сайтов: через сайт и Telegram-бота.
-Основан на [Scrappyz/Media-Downloader](https://github.com/Scrappyz/Media-Downloader).
+
+
+## Запуск на Windows без Docker
+
+Скачайте exe из Releases, распакуйте и запустите `MediaDownloader.exe` (бота в нём нет).
+
+
+## Запуск с Docker
 
 Нужны Git и [Docker Desktop](https://www.docker.com/products/docker-desktop/).
-
-## Запуск
 
     git clone https://github.com/RocknRollNotDead/Media-Downloader.git
     cd Media-Downloader
@@ -36,7 +41,6 @@ API development tools, создайте приложение, впишите `ap
 Обычно это http://host.docker.internal:10809
 В happ порт своего прокси можно увидеть в Настройки -> Inbounds -> HTTP
 <img width="1222" height="600" alt="image_2026-12-30_11-20-04" src="https://github.com/user-attachments/assets/fc601f3f-a045-4a27-81af-f0c03c7efa80" />
-Блок HTTP должен быть также включён.
 
 ## Важно
 
@@ -44,6 +48,3 @@ API development tools, создайте приложение, впишите `ap
 - Cookies (если сайт требует входа) загружаются кнопкой на сайте.
 - Не коммитьте и не пересылайте файл `.env`.
 
-## Windows без Docker
-
-Скачайте exe из Releases, распакуйте и запустите `MediaDownloader.exe` (бота в нём нет).
