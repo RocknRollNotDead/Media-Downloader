@@ -78,6 +78,7 @@ public class YtdlpDownloadService implements DownloadService {
     private final DownloadResourceHelper resourceHelper;
     private final YtdlpDownloadProcessHandler downloadProcessHandler;
     private final com.scrappyz.ytdlp.download.domain.service.helper.CookieStore cookieStore;
+    private final com.scrappyz.ytdlp.download.domain.service.helper.ProxyDetector proxyDetector;
 
     // Constants
     private static final SortedSet<Integer> videoQuality = new TreeSet<>(
@@ -287,6 +288,7 @@ public class YtdlpDownloadService implements DownloadService {
         // Compile commands
         List<String> commands = new ArrayList<>();
         commands.add(paths.getYtdlpBinPath().toString());
+        commands.addAll(proxyDetector.args());
         java.nio.file.Path cookieCopy = cookieStore.copyForRun();
         if(cookieCopy != null) {
             commands.addAll(Arrays.asList("--cookies", cookieCopy.toString(), "--js-runtime", ytdlpProperties.getJsRuntime()));

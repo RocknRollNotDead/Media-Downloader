@@ -35,6 +35,7 @@ public class FormatsController {
     private final YtdlpProperties ytdlp;
     private final ObjectMapper mapper;
     private final com.scrappyz.ytdlp.download.domain.service.helper.CookieStore cookies;
+    private final com.scrappyz.ytdlp.download.domain.service.helper.ProxyDetector proxy;
 
     public record FormatsRequest(String url) {}
     public record VideoOption(String value, String label) {}
@@ -60,6 +61,7 @@ public class FormatsController {
                 commands.addAll(List.of("--cookies", ytdlp.getCookiesPath()));
             }
         }
+        commands.addAll(proxy.args());
         commands.add("--"); // the URL can never be read as an option
         commands.add(url);
 

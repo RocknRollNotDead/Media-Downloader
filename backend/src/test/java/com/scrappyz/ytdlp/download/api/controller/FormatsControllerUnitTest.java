@@ -12,7 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 class FormatsControllerUnitTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
-    private final FormatsController controller = new FormatsController(null, null, mapper, null);
+    private final FormatsController controller = new FormatsController(null, null, mapper, null, null);
 
     private FormatsController.FormatsResponse parse(String json) throws Exception {
         return controller.parse(mapper.readTree(json));
