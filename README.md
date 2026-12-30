@@ -31,8 +31,12 @@ API development tools, создайте приложение, впишите `ap
 
 ## Если сайты открываются только через VPN
 
-В `docker-compose.yml` впишите HTTP-прокси вашего VPN-клиента в строку `x-proxy`.
+В `docker-compose.yml` впишите HTTP-прокси вашего VPN-клиента в строку `x-proxy` по примеру.
 Серверу Telegram для больших файлов нужен прямой доступ или VPN на всю систему.
+Обычно это http://host.docker.internal:10809
+В happ порт своего прокси можно увидеть в Настройки -> Inbounds -> HTTP
+<img width="1222" height="600" alt="image_2026-12-30_11-20-04" src="https://github.com/user-attachments/assets/fc601f3f-a045-4a27-81af-f0c03c7efa80" />
+Блок HTTP должен быть также включён.
 
 ## Важно
 
